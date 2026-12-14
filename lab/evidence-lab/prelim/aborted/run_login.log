@@ -1,0 +1,31 @@
+ Container m3u-poc-poc-client-run-d4001b534e49 Creating 
+ Container m3u-poc-poc-client-run-d4001b534e49 Created 
+catalogue: {"live": {"POC Channel 1": 1, "POC Channel 2": 2, "POC Channel 3": 3}, "vod": {"POC Movie A": [4, "mp4"], "POC Movie B": [5, "mkv"], "POC Movie C": [6, "ts"], "POC Movie D": [7, "m3u8"]}, "ep": {"POC Series A S1E1": ["1", "mp4"], "POC Series A S1E2": ["2", "mp4"], "POC Series B S1E1": ["3", "mp4"], "POC Series B S1E2": ["4", "mp4"], "POC Series B S1E3": ["5", "mp4"], "POC Series B S2E1": ["6", "mp4"]}}
+
+=== 19:37:38 2. login / expiry / isolation
+[PASS] 2.1-A Xtream login viewer A
+       observed: {"http": 200, "auth": 1, "max_connections": "1", "exp_date": "1799755195"}
+[PASS] 2.1-B Xtream login viewer B
+       observed: {"http": 200, "auth": 1, "max_connections": "1", "exp_date": "1797767995"}
+[PASS] 2.1-C Xtream login viewer C
+       observed: {"http": 200, "auth": 1, "max_connections": "2", "exp_date": "1798372795"}
+[PASS] 2.1-E Xtream login viewer E
+       observed: {"http": 200, "auth": 1, "max_connections": "1", "exp_date": "1798382426"}
+[PASS] 2.1-D Xtream login viewer D (expired)
+       observed: {"http": 401, "auth": null, "max_connections": null, "exp_date": null}
+[PASS] 2.2 Wrong password rejected
+       observed: {"http": 401}
+[PASS] 2.3 A's username with B's password rejected
+       observed: {"http": 401}
+[PASS] 2.4 Account data isolation (C sees its own username and limit)
+       observed: {"username_matches": true, "max": "2"}
+
+SUMMARY
+  PASS        2.1-A    Xtream login viewer A
+  PASS        2.1-B    Xtream login viewer B
+  PASS        2.1-C    Xtream login viewer C
+  PASS        2.1-E    Xtream login viewer E
+  PASS        2.1-D    Xtream login viewer D (expired)
+  PASS        2.2      Wrong password rejected
+  PASS        2.3      A's username with B's password rejected
+  PASS        2.4      Account data isolation (C sees its own username and limit)

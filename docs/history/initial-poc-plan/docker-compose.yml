@@ -1,0 +1,179 @@
+# Local proof-of-concept: m3u-editor + m3u-proxy + Redis + a synthetic test origin.
+#
+# Derived from the authors' docker-compose.proxy.yml (m3u-editor v0.14.9) with these changes:
+#   - Images pinned to the exact versions that were source-reviewed (no :latest).
+#   - Every secret is REQUIRED from .env (no "changeme" fallbacks). Run ./gen-env.sh first.
+#   - The only published port is the editor UI, bound to 127.0.0.1 (not reachable from the LAN).
+#   - m3u-proxy, Redis and the test origin sit on an internal-only network: no published ports
+#     and NO internet egress, so the proxy physically cannot reach any external IPTV provider.
+#   - Proxy healthcheck uses the unauthenticated /health/live probe, so the API token never
+#     appears in a command line or access log.
+#   - Redis password is passed via environment instead of the command line.
+#   - Fixed the official file's proxy variable names (it sets REDIS_PORT / ENABLE_REDIS_POOLING,
+#     which m3u-proxy does not read; the real names are REDIS_SERVER_PORT / ENABLE_TRANSCODING_POOLING).
+#   - no-new-privileges and memory/CPU caps on every service.
+#
+# NON-COMMERCIAL EVALUATION ONLY: both projects are licensed CC BY-NC-SA 4.0.
+
+name: m3u-poc
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  restart: unless-stopped
+
+services:
+  m3u-editor:
+    <<: *hardening
+    image: sparkison/m3u-editor:0.14.9@sha256:4fb35fa6cd2f4d5c76370c455980ecc0a1c187238676fc0ec036e146312716f9
+    container_name: m3u-poc-editor
+    environment:
+      - TZ=${TZ:-Etc/UTC}
+      - APP_URL=http://localhost:36400
+      - APP_PORT=36400
+      # Embedded PostgreSQL (runs inside this container; port is never published)
+      - ENABLE_POSTGRES=true
+      - PG_DATABASE=m3ue
+      - PG_USER=m3ue
+      - PG_PASSWORD=${PG_PASSWORD:?run ./gen-env.sh first}
+      - PG_PORT=5432
+      - POSTGRES_VERSION=17
+      - DB_CONNECTION=pgsql
+      - DB_HOST=localhost
+      - DB_PORT=5432
+      - DB_DATABASE=m3ue
+      - DB_USERNAME=m3ue
+      - DB_PASSWORD=${PG_PASSWORD:?run ./gen-env.sh first}
+      # External Redis
+      - REDIS_ENABLED=false            # do not start the embedded Redis
+      - REDIS_HOST=redis
+      - REDIS_SERVER_PORT=6379
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?run ./gen-env.sh first}
+      # External m3u-proxy (reached over the internal network only)
+      - M3U_PROXY_ENABLED=false        # false = do not start the embedded proxy, use the container below
+      - M3U_PROXY_HOST=m3u-proxy
+      - M3U_PROXY_PORT=38085
+      - M3U_PROXY_TOKEN=${M3U_PROXY_TOKEN:?run ./gen-env.sh first}
+      - XTREAM_ONLY_ENABLED=false
+    volumes:
+      - ./data:/var/www/config
+      - pgdata:/var/lib/postgresql/data
+      - ./storage:/var/www/html/storage/app/public
+    ports:
+      - "127.0.0.1:36400:36400"        # loopback only — the single published port
+    networks:
+      - backend
+      - edge
+    depends_on:
+      m3u-proxy:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:36400/up"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 90s
+    deploy:
+      resources:
+        limits: { cpus: "2.0", memory: 2g }
+
+  m3u-proxy:
+    <<: *hardening
+    image: sparkison/m3u-proxy:0.5.3@sha256:572b467cdb8c79fe909311f38ac3e52a49e7c46d7cb48bc12084140744226f88
+    container_name: m3u-poc-proxy
+    environment:
+      - API_TOKEN=${M3U_PROXY_TOKEN:?run ./gen-env.sh first}
+      - PORT=38085
+      - REDIS_ENABLED=true
+      - REDIS_HOST=redis
+      - REDIS_SERVER_PORT=6379
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?run ./gen-env.sh first}
+      - REDIS_DB=6                      # editor uses DBs 1-5
+      - ENABLE_TRANSCODING_POOLING=true
+      - LOG_LEVEL=INFO
+      - LOG_ANONYMIZE=true
+    # NO "ports:" — management API and stream endpoints are reachable only through the
+    # internal network (and through the editor's /m3u-proxy/ route; see TEST-PLAN.md, BUG-4).
+    networks:
+      - backend
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:38085/health/live"]
+      interval: 15s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
+    deploy:
+      resources:
+        limits: { cpus: "1.5", memory: 1g }
+
+  redis:
+    <<: *hardening
+    image: redis:8.2.2-alpine3.22
+    container_name: m3u-poc-redis
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?run ./gen-env.sh first}
+      - REDISCLI_AUTH=${REDIS_PASSWORD:?run ./gen-env.sh first}
+    command: >
+      sh -c 'exec redis-server --requirepass "$$REDIS_PASSWORD"
+      --appendonly no --save "" --maxmemory 256mb
+      --maxmemory-policy allkeys-lru --loglevel warning'
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 384m }
+
+  # Fake Xtream-compatible provider (lab only): 3 live channels (one ffmpeg per connection),
+  # 4 movies (mp4/mkv/ts/HLS) and 2 series, all generated from ffmpeg test patterns at build
+  # time. Counts upstream connections per title so sharing and VOD behaviour can be measured.
+  test-origin:
+    <<: *hardening
+    build: ./test-origin
+    image: m3u-poc/test-origin:local
+    container_name: m3u-poc-origin
+    environment:
+      # What get.php?type=m3u_plus returns: live_only (default, worst case) or full
+      # (adds /movie/ and /series/ entries, as some panels do). Change and re-up to compare.
+      M3U_PLUS_MODE: ${M3U_PLUS_MODE:-live_only}
+    tmpfs:
+      - /tmp:size=64m   # live HLS segments (when the editor uses output=m3u8)
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/stats',timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits: { cpus: "2.0", memory: 512m }
+
+  # Automated test harness (only runs on demand: docker compose run --rm poc-client ...)
+  poc-client:
+    build: ./poc-client
+    image: m3u-poc/poc-client:local
+    profiles: ["tools"]
+    security_opt:
+      - no-new-privileges:true
+    env_file: .env
+    networks:
+      - backend
+
+networks:
+  backend:
+    internal: true      # no route to the internet, no published ports
+  edge: {}              # only the editor joins this, to publish 127.0.0.1:36400
+
+volumes:
+  pgdata: {}

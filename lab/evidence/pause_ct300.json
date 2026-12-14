@@ -1,0 +1,2 @@
+{"kind": "movie", "CLIENT_TIMEOUT": "300", "bytes_10s_after_resume": 150968, "ended": true, "error": null, "sessions_while_paused": {}, "account_count_while_paused": {}, "upstream_while_paused": {}}
+{"kind": "live", "CLIENT_TIMEOUT": "300", "bytes_10s_after_resume": 2490368, "ended": false, "error": null, "sessions_while_paused": {"A": 1}, "account_count_while_paused": {"A": 1}, "upstream_while_paused": {"live:ch1": 1}}

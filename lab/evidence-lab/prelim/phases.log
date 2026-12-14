@@ -1,0 +1,21 @@
+14:06:06 2. login / expiry / isolation
+14:06:08 3. simultaneous playback A live / B movie / C episode / E other movie
+14:07:00 4. connection accounting
+14:13:23 5. playback formats
+14:31:40 5.2 HLS live (playlist output = m3u8)
+14:31:50 6. security
+14:33:53 P5-A limits and concurrency
+14:35:02 P5-B shared live stream ownership
+14:35:49 P5-C copied URLs and revocation
+14:37:59 P5-D expiry during playback
+14:41:58 P5-E resync during active sessions
+14:44:06 P5-F VOD charged for the whole playback
+14:48:43 P5-G long-running playback
+14:57:15 load 20 viewers
+14:58:26 load 50 viewers
+18:48:16 5.2 HLS live (playlist output = m3u8)
+18:49:15 5.2 HLS live (playlist output = m3u8)
+18:50:15   clear_holds {'C': 1}
+18:51:39 5.2 HLS live (playlist output = m3u8)
+18:53:10 5. playback formats
+18:55:57   clear_holds {'B': 1}

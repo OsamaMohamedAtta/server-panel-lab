@@ -1,0 +1,6 @@
+window 13:02:55-13:03:40
+container        samples  CPU avg%  CPU max%  RAM max MiB  net rx MB  net tx MB
+m3u-poc-editor         7       3.1       6.9         1477      330.0      330.0
+m3u-poc-origin         7      20.9      23.7           92        0.1      170.0
+m3u-poc-proxy          7       2.3       3.0          197      160.0      322.0
+m3u-poc-redis          7       0.7       0.8            5        0.8        0.1

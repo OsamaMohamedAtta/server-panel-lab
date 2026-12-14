@@ -1,0 +1,17 @@
+user admin must_change=false bcrypt=yes
+auth 1 <user> hashed=yes prefix=$2y$12$
+auth 2 <user> hashed=yes prefix=$2y$12$
+auth 3 <user> hashed=yes prefix=$2y$12$
+auth 4 <user> hashed=yes prefix=$2y$12$
+auth 5 <user> hashed=yes prefix=$2y$12$
+auth 6 <user> hashed=yes prefix=$2y$12$
+playlist 1 url=http://test-origin:8080 user_raw=enc:eyJpdiI6 pass_raw=enc:eyJpdiI6
+model decrypt: user=<decrypted, not shown> pass_ok=true
+channel urls with provider password: 7
+ERR wrong number of arguments for 'hkeys' command  sid length: 1 (sha256 prefix, token itself never stored)
+      4 pb:a
+      4 pb:as
+     27 pb:s
+session hash fields: owner label fp max acct_exp created last_active revoked dur kind takeover stop_oldest stream_id 
+sid length: 40 hex chars = sha256(token) prefix; the token is never stored
+{"episodes_with_provider_pw":6,"episodes_total":6,"vod_channels_with_pw":4,"live_channels_with_pw":3}

@@ -1,0 +1,2 @@
+{"route": "via-editor-nginx", "pause_s": 90, "bytes_10s_after_resume": 239712, "ended": true, "error": null}
+{"route": "direct-to-proxy", "pause_s": 90, "bytes_10s_after_resume": 2523136, "ended": false, "error": null}

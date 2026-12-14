@@ -1,0 +1,5 @@
+19:37:37 START login
+19:37:40 END login rc=0
+19:37:40 START simultaneous
+19:38:32 END simultaneous rc=0
+19:38:32 START accounting

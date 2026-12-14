@@ -1,0 +1,66 @@
+/tmp/w/tests/test_api.py:283: assert 401 == 200
+/tmp/w/tests/test_api.py:319: assert 401 == 200
+/tmp/w/tests/test_api.py:351: assert 401 == 200
+/tmp/w/tests/test_api.py:439: assert 401 == 200
+/tmp/w/tests/test_api.py:534: assert 401 == 200
+/tmp/w/tests/test_audit_fixes.py:159: assert 401 == 200
+/tmp/w/tests/test_audit_fixes.py:159: assert 401 == 200
+/tmp/w/tests/test_audit_fixes.py:177: assert 401 == 200
+/tmp/w/tests/test_auth.py:142: AssertionError: /hls/test_stream/playlist.m3u8 should not require authentication
+/tmp/w/tests/test_dash_processor.py:287: assert 401 == 200
+/tmp/w/tests/test_dash_processor.py:304: AttributeError: 'NoneType' object has no attribute 'args'
+/tmp/w/tests/test_dash_processor.py:328: assert 401 == 200
+/tmp/w/tests/test_dash_processor.py:344: assert 401 == 422
+/tmp/w/tests/test_live_recovery.py:403: assert 401 == 200
+/tmp/w/tests/test_live_recovery.py:403: assert 401 == 200
+/tmp/w/tests/test_live_recovery.py:403: assert 401 == 200
+/tmp/w/tests/test_live_recovery.py:403: assert 401 == 200
+/tmp/w/tests/test_live_recovery.py:403: assert 401 == 200
+/tmp/w/tests/test_live_recovery.py:403: assert 401 == 200
+/tmp/w/tests/test_qsv_input_recovery_http.py:117: assert 401 == 200
+/tmp/w/tests/test_qsv_input_recovery_http.py:117: assert 401 == 200
+/tmp/w/tests/test_source_headers.py:58: assert 401 == 200
+/tmp/w/tests/test_source_headers.py:89: KeyError: 'HEAD'
+/tmp/w/tests/test_source_headers.py:89: KeyError: 'HEAD'
+/tmp/w/tests/test_source_headers.py:89: KeyError: 'HEAD'
+/tmp/w/tests/test_source_headers.py:110: assert 401 == 200
+/tmp/w/tests/test_source_headers.py:123: KeyError: 'HEAD'
+/tmp/w/tests/test_source_headers.py:133: KeyError: 'HEAD'
+/tmp/w/tests/test_source_headers.py:144: assert 401 == 200
+/tmp/w/tests/test_source_headers.py:144: assert 401 == 200
+/tmp/w/tests/test_source_headers.py:144: assert 401 == 200
+/tmp/w/tests/test_source_headers.py:144: assert 401 == 200
+/tmp/w/tests/test_source_headers.py:144: assert 401 == 200
+/tmp/w/tests/test_source_headers.py:144: assert 401 == 200
+/tmp/w/tests/test_source_headers.py:144: assert 401 == 200
+/tmp/w/tests/test_source_headers.py:144: assert 401 == 200
+/tmp/w/tests/test_source_headers.py:159: assert 401 == 200
+/tmp/w/tests/test_transcode_e2e.py:104: AssertionError: {"detail": "playback token required"}
+/tmp/w/tests/test_transcode_segment_e2e.py:108: AssertionError: {"detail": "playback token required"}
+/tmp/w/tests/test_url_signing.py:193: assert 401 == 403
+/tmp/w/tests/test_url_signing.py:193: assert 401 == 403
+/tmp/w/tests/test_url_signing.py:193: assert 401 == 403
+/tmp/w/tests/test_url_signing.py:193: assert 401 == 403
+/tmp/w/tests/test_url_signing.py:193: assert 401 == 403
+/tmp/w/tests/test_url_signing.py:193: assert 401 == 403
+/tmp/w/tests/test_url_signing.py:193: assert 401 == 403
+/tmp/w/tests/test_url_signing.py:193: assert 401 == 403
+/tmp/w/tests/test_url_signing.py:193: assert 401 == 403
+/tmp/w/tests/test_url_signing.py:193: assert 401 == 403
+/tmp/w/tests/test_url_signing.py:193: assert 401 == 403
+/tmp/w/tests/test_url_signing.py:193: assert 401 == 403
+/tmp/w/tests/test_url_signing.py:208: assert 401 == 403
+/tmp/w/tests/test_url_signing.py:222: assert 401 == 200
+/tmp/w/tests/test_url_signing.py:236: assert 401 == 403
+/tmp/w/tests/test_url_signing.py:253: assert 401 == 403
+/tmp/w/tests/test_url_signing.py:261: assert 401 == 403
+/tmp/w/tests/test_url_signing.py:270: assert 401 == 403
+/tmp/w/tests/test_url_signing.py:278: assert 401 == 403
+/tmp/w/tests/test_url_signing.py:289: assert 401 == 403
+/tmp/w/tests/test_url_signing.py:289: assert 401 == 403
+/tmp/w/tests/test_url_signing.py:297: assert 401 == 200
+/tmp/w/tests/test_url_signing.py:318: assert 401 == 200
+/tmp/w/tests/test_url_signing.py:335: assert 401 == 200
+/tmp/w/tests/test_url_signing.py:364: assert 401 == 200
+/tmp/w/tests/test_url_signing.py:404: assert 401 == 200
+/tmp/w/tests/test_url_signing.py:415: assert 401 == 200

@@ -1,0 +1,1511 @@
+[
+ {
+  "id": "2.1-A",
+  "area": "accounts",
+  "title": "Xtream login viewer A",
+  "status": "PASS",
+  "expected": "HTTP 200",
+  "observed": {
+   "http": 200,
+   "auth": 1,
+   "max_connections": "1",
+   "exp_date": "1799755195"
+  },
+  "note": ""
+ },
+ {
+  "id": "2.1-B",
+  "area": "accounts",
+  "title": "Xtream login viewer B",
+  "status": "PASS",
+  "expected": "HTTP 200",
+  "observed": {
+   "http": 200,
+   "auth": 1,
+   "max_connections": "1",
+   "exp_date": "1797767995"
+  },
+  "note": ""
+ },
+ {
+  "id": "2.1-C",
+  "area": "accounts",
+  "title": "Xtream login viewer C",
+  "status": "PASS",
+  "expected": "HTTP 200",
+  "observed": {
+   "http": 200,
+   "auth": 1,
+   "max_connections": "2",
+   "exp_date": "1798372795"
+  },
+  "note": ""
+ },
+ {
+  "id": "2.1-E",
+  "area": "accounts",
+  "title": "Xtream login viewer E",
+  "status": "PASS",
+  "expected": "HTTP 200",
+  "observed": {
+   "http": 200,
+   "auth": 1,
+   "max_connections": "1",
+   "exp_date": "1798372795"
+  },
+  "note": ""
+ },
+ {
+  "id": "2.1-D",
+  "area": "accounts",
+  "title": "Xtream login viewer D (expired)",
+  "status": "PASS",
+  "expected": "HTTP 401",
+  "observed": {
+   "http": 401,
+   "auth": null,
+   "max_connections": null,
+   "exp_date": null
+  },
+  "note": ""
+ },
+ {
+  "id": "2.2",
+  "area": "accounts",
+  "title": "Wrong password rejected",
+  "status": "PASS",
+  "expected": "401/403",
+  "observed": {
+   "http": 401
+  },
+  "note": ""
+ },
+ {
+  "id": "2.3",
+  "area": "accounts",
+  "title": "A's username with B's password rejected",
+  "status": "PASS",
+  "expected": "401/403",
+  "observed": {
+   "http": 401
+  },
+  "note": ""
+ },
+ {
+  "id": "2.4",
+  "area": "accounts",
+  "title": "Account data isolation (C sees its own username and limit)",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "username_matches": true,
+   "max": "2"
+  },
+  "note": ""
+ },
+ {
+  "id": "4.1",
+  "area": "accounting",
+  "title": "Two viewers (A, B) on the same live channel",
+  "status": "PASS",
+  "expected": "1 upstream, 2 sessions, A=1 and B=1",
+  "observed": {
+   "http/playing": {
+    "4.1_A_ch1": [
+     200,
+     true
+    ],
+    "4.1_B_ch1": [
+     200,
+     true
+    ]
+   },
+   "upstream_active": {
+    "live:ch1": 1
+   },
+   "upstream_opened": {
+    "live:ch1": 1
+   },
+   "viewer_sessions": {
+    "A": 1,
+    "B": 1
+   },
+   "account_count": {
+    "A": 1
+   }
+  },
+  "note": "B is not charged: account_count only counts the account that opened the shared stream"
+ },
+ {
+  "id": "4.1b",
+  "area": "accounting",
+  "title": "Account count when joining a shared live stream (B charged?)",
+  "status": "FAIL",
+  "expected": "A=1, B=1",
+  "observed": {
+   "account_count": {
+    "A": 1
+   }
+  },
+  "note": ""
+ },
+ {
+  "id": "4.2",
+  "area": "accounting",
+  "title": "Two viewers on different live channels",
+  "status": "PASS",
+  "expected": "2 upstream, A=1, B=1",
+  "observed": {
+   "http/playing": {
+    "4.2_A_ch1": [
+     200,
+     true
+    ],
+    "4.2_B_ch2": [
+     200,
+     true
+    ]
+   },
+   "upstream_active": {
+    "live:ch1": 1,
+    "live:ch2": 1
+   },
+   "upstream_opened": {
+    "live:ch1": 1,
+    "live:ch2": 1
+   },
+   "viewer_sessions": {
+    "A": 1,
+    "B": 1
+   },
+   "account_count": {
+    "A": 1,
+    "B": 1
+   }
+  },
+  "note": ""
+ },
+ {
+  "id": "4.3",
+  "area": "accounting",
+  "title": "Two viewers (B, E) on the same movie",
+  "status": "FAIL",
+  "expected": "2 upstream (VOD is per client), B=1, E=1",
+  "observed": {
+   "http/playing": {
+    "4.3_B_movieA": [
+     200,
+     true
+    ],
+    "4.3_E_movieA": [
+     200,
+     true
+    ]
+   },
+   "upstream_active": {
+    "movie:1001": 2
+   },
+   "upstream_opened": {
+    "movie:1001": 2
+   },
+   "viewer_sessions": {
+    "B": 1,
+    "E": 1
+   },
+   "account_count": {
+    "B": 1
+   }
+  },
+  "note": "VOD is not shared by design: each viewer needs its own upstream connection"
+ },
+ {
+  "id": "4.4",
+  "area": "accounting",
+  "title": "Two viewers on different movies",
+  "status": "PASS",
+  "expected": "2 upstream, B=1, E=1",
+  "observed": {
+   "http/playing": {
+    "4.4_B_movieA": [
+     200,
+     true
+    ],
+    "4.4_E_movieB": [
+     200,
+     true
+    ]
+   },
+   "upstream_active": {
+    "movie:1001": 1,
+    "movie:1002": 1
+   },
+   "upstream_opened": {
+    "movie:1001": 1,
+    "movie:1002": 1
+   },
+   "viewer_sessions": {
+    "B": 1,
+    "E": 1
+   },
+   "account_count": {
+    "B": 1,
+    "E": 1
+   }
+  },
+  "note": ""
+ },
+ {
+  "id": "4.5",
+  "area": "accounting",
+  "title": "Viewer A (max 1) switches channel ch1 -> ch2",
+  "status": "PASS",
+  "expected": "ch2 plays at once, ch1 upstream closed, A=1",
+  "observed": {
+   "first_attempt_http": null,
+   "retries_needed": 0,
+   "switch_time_s": 0.39,
+   "upstream": {
+    "live:ch2": 1
+   },
+   "account_count": {
+    "A": 1
+   },
+   "sessions": {
+    "A": 1
+   }
+  },
+  "note": ""
+ },
+ {
+  "id": "4.5b",
+  "area": "accounting",
+  "title": "Max-1 account opens a 2nd channel before closing the 1st",
+  "status": "PASS",
+  "expected": "second refused, first unaffected",
+  "observed": {
+   "second_http": 503,
+   "first_still_playing": true
+  },
+  "note": ""
+ },
+ {
+  "id": "4.6",
+  "area": "accounting",
+  "title": "Viewer stops playback: upstream, session and count released",
+  "status": "PASS",
+  "expected": "< 15 s",
+  "observed": {
+   "released_after_s": 1.3
+  },
+  "note": ""
+ },
+ {
+  "id": "4.7-live",
+  "area": "accounting",
+  "title": "Unexpected disconnect (TCP reset) during live playback",
+  "status": "PASS",
+  "expected": "released < 60 s; same account can reconnect",
+  "observed": {
+   "released_after_s": 1.2,
+   "reconnect_http_playing": [
+    200,
+    true
+   ]
+  },
+  "note": ""
+ },
+ {
+  "id": "4.7-vod",
+  "area": "accounting",
+  "title": "Unexpected disconnect (TCP reset) during vod playback",
+  "status": "PASS",
+  "expected": "released < 60 s; same account can reconnect",
+  "observed": {
+   "released_after_s": 0.6,
+   "reconnect_http_playing": [
+    200,
+    true
+   ]
+  },
+  "note": ""
+ },
+ {
+  "id": "4.8",
+  "area": "accounting",
+  "title": "Expired account (D) attempts live, movie and episode playback",
+  "status": "PASS",
+  "expected": "401/403, no upstream",
+  "observed": {
+   "http": [
+    403,
+    403,
+    403
+   ],
+   "bytes": [
+    0,
+    0,
+    0
+   ],
+   "upstream_opened": {}
+  },
+  "note": ""
+ },
+ {
+  "id": "4.9a",
+  "area": "limits",
+  "title": "A (max 1): live ch1 then live ch2",
+  "status": "PASS",
+  "expected": "1 allowed, the rest refused, allowed ones unaffected",
+  "observed": {
+   "http": [
+    200,
+    503
+   ],
+   "playing": [
+    true,
+    false
+   ],
+   "upstream": {
+    "live:ch1": 1
+   },
+   "account_count": {
+    "A": 1
+   },
+   "sessions": {
+    "A": 1
+   },
+   "upstream_opened": {
+    "live:ch1": 1
+   }
+  },
+  "note": ""
+ },
+ {
+  "id": "4.9b",
+  "area": "limits",
+  "title": "B (max 1): movie A then movie B",
+  "status": "PASS",
+  "expected": "1 allowed, the rest refused, allowed ones unaffected",
+  "observed": {
+   "http": [
+    200,
+    503
+   ],
+   "playing": [
+    true,
+    false
+   ],
+   "upstream": {
+    "movie:1001": 1
+   },
+   "account_count": {
+    "B": 1
+   },
+   "sessions": {
+    "B": 1
+   },
+   "upstream_opened": {
+    "movie:1001": 1
+   }
+  },
+  "note": ""
+ },
+ {
+  "id": "4.9c",
+  "area": "limits",
+  "title": "B (max 1): movie A twice (same title)",
+  "status": "FAIL",
+  "expected": "1 allowed, the rest refused, allowed ones unaffected",
+  "observed": {
+   "http": [
+    200,
+    200
+   ],
+   "playing": [
+    true,
+    true
+   ],
+   "upstream": {
+    "movie:1001": 2
+   },
+   "account_count": {
+    "B": 1
+   },
+   "sessions": {
+    "B": 2
+   },
+   "upstream_opened": {
+    "movie:1001": 2
+   }
+  },
+  "note": ""
+ },
+ {
+  "id": "4.9d",
+  "area": "limits",
+  "title": "B (max 1): episode then movie",
+  "status": "PASS",
+  "expected": "1 allowed, the rest refused, allowed ones unaffected",
+  "observed": {
+   "http": [
+    200,
+    503
+   ],
+   "playing": [
+    true,
+    false
+   ],
+   "upstream": {},
+   "account_count": {
+    "B": 1
+   },
+   "sessions": {
+    "B": 1
+   },
+   "upstream_opened": {
+    "episode:3101": 1
+   }
+  },
+  "note": ""
+ },
+ {
+  "id": "4.9e",
+  "area": "limits",
+  "title": "C (max 2): ch1, ch2, ch3",
+  "status": "PASS",
+  "expected": "2 allowed, the rest refused, allowed ones unaffected",
+  "observed": {
+   "http": [
+    200,
+    200,
+    503
+   ],
+   "playing": [
+    true,
+    true,
+    false
+   ],
+   "upstream": {
+    "live:ch1": 1,
+    "live:ch2": 1
+   },
+   "account_count": {
+    "C": 2
+   },
+   "sessions": {
+    "C": 2
+   },
+   "upstream_opened": {
+    "live:ch1": 1,
+    "live:ch2": 1
+   }
+  },
+  "note": ""
+ },
+ {
+  "id": "4.9f",
+  "area": "limits",
+  "title": "A (max 1): same live channel twice",
+  "status": "FAIL",
+  "expected": "1 allowed, the rest refused, allowed ones unaffected",
+  "observed": {
+   "http": [
+    200,
+    200
+   ],
+   "playing": [
+    true,
+    true
+   ],
+   "upstream": {
+    "live:ch1": 1
+   },
+   "account_count": {
+    "A": 1
+   },
+   "sessions": {
+    "A": 2
+   },
+   "upstream_opened": {
+    "live:ch1": 1
+   }
+  },
+  "note": ""
+ },
+ {
+  "id": "4.9g",
+  "area": "limits",
+  "title": "B (max 1) joins a channel another account already watches, then opens more",
+  "status": "FAIL",
+  "expected": "B limited to 1 stream",
+  "observed": {
+   "B_streams_playing": 3,
+   "http": [
+    200,
+    200,
+    200
+   ],
+   "account_count": {
+    "B": 1,
+    "L": 1
+   },
+   "sessions": {
+    "B": 3,
+    "L": 1
+   },
+   "upstream": {
+    "live:ch1": 1,
+    "live:ch2": 1
+   }
+  },
+  "note": ""
+ },
+ {
+  "id": "5.1",
+  "area": "formats",
+  "title": "MPEG-TS live",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "http": 200,
+   "content_type": "video/mp2t",
+   "playing": true,
+   "codecs": [
+    "aac",
+    "h264"
+   ],
+   "format": "mpegts",
+   "head_frames": 519,
+   "head_decode_errors": {
+    "all": 2,
+    "non_truncation": 0
+   },
+   "tail_decode_errors": {
+    "all": 32,
+    "non_truncation": 0
+   },
+   "pts_advance_s": 3.9,
+   "bytes_match_provider_file": null
+  },
+  "note": ""
+ },
+ {
+  "id": "5.3",
+  "area": "formats",
+  "title": "MP4 VOD",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "http": 200,
+   "content_type": "video/mp4",
+   "playing": true,
+   "codecs": [
+    "aac",
+    "h264"
+   ],
+   "format": "mov,mp4,m4a,3gp,3g2,mj2",
+   "head_frames": 480,
+   "head_decode_errors": {
+    "all": 6,
+    "non_truncation": 0
+   },
+   "tail_decode_errors": null,
+   "pts_advance_s": null,
+   "bytes_match_provider_file": true
+  },
+  "note": ""
+ },
+ {
+  "id": "5.4",
+  "area": "formats",
+  "title": "MKV VOD",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "http": 200,
+   "content_type": "video/x-matroska",
+   "playing": true,
+   "codecs": [
+    "aac",
+    "h264"
+   ],
+   "format": "matroska,webm",
+   "head_frames": 541,
+   "head_decode_errors": {
+    "all": 1,
+    "non_truncation": 0
+   },
+   "tail_decode_errors": null,
+   "pts_advance_s": null,
+   "bytes_match_provider_file": true
+  },
+  "note": ""
+ },
+ {
+  "id": "5.5",
+  "area": "formats",
+  "title": "MPEG-TS VOD",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "http": 200,
+   "content_type": "video/mp2t",
+   "playing": true,
+   "codecs": [
+    "aac",
+    "h264"
+   ],
+   "format": "mpegts",
+   "head_frames": 502,
+   "head_decode_errors": {
+    "all": 1,
+    "non_truncation": 0
+   },
+   "tail_decode_errors": null,
+   "pts_advance_s": null,
+   "bytes_match_provider_file": true
+  },
+  "note": ""
+ },
+ {
+  "id": "5.6e",
+  "area": "formats",
+  "title": "MP4 episode",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "http": 200,
+   "content_type": "video/mp4",
+   "playing": true,
+   "codecs": [
+    "aac",
+    "h264"
+   ],
+   "format": "mov,mp4,m4a,3gp,3g2,mj2",
+   "head_frames": 505,
+   "head_decode_errors": {
+    "all": 6,
+    "non_truncation": 0
+   },
+   "tail_decode_errors": null,
+   "pts_advance_s": null,
+   "bytes_match_provider_file": true
+  },
+  "note": ""
+ },
+ {
+  "id": "5.6",
+  "area": "formats",
+  "title": "HLS VOD (movie with container m3u8)",
+  "status": "FAIL",
+  "expected": "playlist + decodable segments",
+  "observed": {
+   "http": 200,
+   "content_type": "application/octet-stream",
+   "bytes": 1673,
+   "first_bytes": "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:6.000000,\n/hls/1004/seg_000.ts\n#EXTINF:6.000000,\n/hls/",
+   "segment_error": "<HTTPError 400: 'Bad Request'>",
+   "segment_decodes": null
+  },
+  "note": ""
+ },
+ {
+  "id": "5.7-50",
+  "area": "formats",
+  "title": "Seek via HTTP Range to 50% of MKV",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "http": 206,
+   "content_range": null,
+   "bytes_match_provider_at_offset": true
+  },
+  "note": ""
+ },
+ {
+  "id": "5.7-90",
+  "area": "formats",
+  "title": "Seek via HTTP Range to 90% of MKV",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "http": 206,
+   "content_range": null,
+   "bytes_match_provider_at_offset": true
+  },
+  "note": ""
+ },
+ {
+  "id": "5.7-416",
+  "area": "formats",
+  "title": "Range beyond end of file",
+  "status": "PASS",
+  "expected": "416",
+  "observed": {
+   "http": 416
+  },
+  "note": ""
+ },
+ {
+  "id": "5.8-vod",
+  "area": "formats",
+  "title": "Pause 60 s then resume (movie)",
+  "status": "FAIL",
+  "expected": "",
+  "observed": {
+   "bytes_before_pause": 2523136,
+   "bytes_10s_after_resume": 198752,
+   "ended": true,
+   "error": null,
+   "upstream_while_paused": {},
+   "account_count_while_paused": {}
+  },
+  "note": ""
+ },
+ {
+  "id": "5.8-live",
+  "area": "formats",
+  "title": "Pause 60 s then resume (live)",
+  "status": "FAIL",
+  "expected": "",
+  "observed": {
+   "bytes_before_pause": 1310720,
+   "bytes_10s_after_resume": 2424832,
+   "ended": true,
+   "error": null,
+   "upstream_while_paused": {
+    "live:ch1": 1
+   },
+   "account_count_while_paused": {}
+  },
+  "note": ""
+ },
+ {
+  "id": "5.9",
+  "area": "formats",
+  "title": "Idle 5 min on a paused movie, then resume (same socket) or reconnect with Range",
+  "status": "PASS",
+  "expected": "reconnect with Range works; note what the paused socket did",
+  "observed": {
+   "same_socket_bytes_after_resume": 101448,
+   "same_socket_ended": true,
+   "same_socket_error": null,
+   "upstream_while_idle": {},
+   "account_count_while_idle": {},
+   "reconnect_http": 206,
+   "reconnect_bytes_match": true
+  },
+  "note": ""
+ },
+ {
+  "id": "5.9-live",
+  "area": "formats",
+  "title": "Idle 5 min on paused live, then resume / reopen",
+  "status": "PASS",
+  "expected": "reopen works; note what the paused socket did",
+  "observed": {
+   "same_socket_bytes_after_resume": 0,
+   "same_socket_error": "IncompleteRead(12282 bytes read)",
+   "upstream_while_idle": {},
+   "account_count_while_idle": {},
+   "reopen_http": 200
+  },
+  "note": ""
+ },
+ {
+  "id": "6.1",
+  "area": "security",
+  "title": "Playback URLs require valid viewer credentials",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "no-such-user": [
+    403,
+    0
+   ],
+   "wrong-password": [
+    403,
+    0
+   ],
+   "provider-creds": [
+    403,
+    0
+   ],
+   "movie-wrong-password": [
+    403,
+    0
+   ]
+  },
+  "note": ""
+ },
+ {
+  "id": "6.2",
+  "area": "security",
+  "title": "Another client reuses A's proxy session URL without credentials",
+  "status": "FAIL",
+  "expected": "refused",
+  "observed": {
+   "session_url_shape": "/m3u-proxy/stream/<stream_id>?username=<username>",
+   "intruder_http": 200,
+   "intruder_playing": true,
+   "sessions": {
+    "A": 2
+   },
+   "account_count": {
+    "A": 1
+   }
+  },
+  "note": ""
+ },
+ {
+  "id": "6.2b",
+  "area": "security",
+  "title": "Replay of A's session URL after A stopped",
+  "status": "FAIL",
+  "expected": "",
+  "observed": {
+   "http": 200,
+   "bytes": 753664
+  },
+  "note": ""
+ },
+ {
+  "id": "6.2c",
+  "area": "security",
+  "title": "Another client reuses B's VOD session URL",
+  "status": "FAIL",
+  "expected": "",
+  "observed": {
+   "intruder_http": 200,
+   "intruder_playing": true,
+   "account_count": {
+    "B": 1
+   },
+   "sessions": {
+    "B": 2
+   }
+  },
+  "note": ""
+ },
+ {
+  "id": "6.3",
+  "area": "security",
+  "title": "Account expires during playback: new streams refused",
+  "status": "PASS",
+  "expected": "new stream refused",
+  "observed": {
+   "login_after_expiry_http": 401,
+   "new_stream_http": 403,
+   "running_stream_still_playing_30s_after_expiry": true
+  },
+  "note": "running stream is not cut at expiry"
+ },
+ {
+  "id": "6.4",
+  "area": "security",
+  "title": "Provider credentials/host absent from all viewer-facing responses and URLs",
+  "status": "FAIL",
+  "expected": "",
+  "observed": {
+   "get_vod_streams": [
+    "test-origin"
+   ],
+   "get_series": [
+    "test-origin"
+   ],
+   "get_series_info:1": [
+    "test-origin"
+   ],
+   "get_series_info:2": [
+    "test-origin"
+   ],
+   "get_vod_info": [
+    "test-origin"
+   ]
+  },
+  "note": ""
+ },
+ {
+  "id": "6.4b",
+  "area": "security",
+  "title": "Viewer A's user_info.active_cons reflects only A's own streams (A is idle)",
+  "status": "FAIL",
+  "expected": "",
+  "observed": {
+   "A_active_cons_while_only_L_watches_2_streams": "2"
+  },
+  "note": ""
+ },
+ {
+  "id": "6.5",
+  "area": "security",
+  "title": "Proxy management API not usable without the token via the editor's public route",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "/m3u-proxy/stats": 401,
+   "/m3u-proxy/clients": 401,
+   "/m3u-proxy/streams/by-metadata?field=playlist_auth_id&value=1": 401,
+   "/m3u-proxy/health": 401
+  },
+  "note": ""
+ },
+ {
+  "id": "5.2",
+  "area": "formats",
+  "title": "HLS live (two viewers on the same HLS channel)",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "http": 200,
+   "content_type": "application/vnd.apple.mpegurl",
+   "is_playlist": true,
+   "players": {
+    "5.2_A": {
+     "segments": 17,
+     "bytes": 3967928,
+     "errors": 0,
+     "codecs": [
+      "aac",
+      "h264"
+     ]
+    },
+    "5.2_C": {
+     "segments": 17,
+     "bytes": 3967928,
+     "errors": 0,
+     "codecs": [
+      "aac",
+      "h264"
+     ]
+    }
+   },
+   "upstream_opened": {
+    "live:ch1:hls_playlist_requests": 62,
+    "live:ch1:hls_seg_requests": 34
+   },
+   "account_count": {
+    "A": 1
+   },
+   "sessions": {
+    "A": 2,
+    "C": 1
+   },
+   "one_origin_encoder_for_both": true,
+   "origin_segment_requests_vs_player_segments": [
+    34,
+    34
+   ]
+  },
+  "note": ""
+ },
+ {
+  "id": "7.20",
+  "area": "load",
+  "title": "20 simultaneous viewers on one account (mix of 3 live channels + 3 movies)",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "playing": 20,
+   "upstream": {
+    "live:ch1": 1,
+    "live:ch2": 1,
+    "movie:1001": 3,
+    "movie:1002": 2,
+    "live:ch3": 1,
+    "movie:1003": 1
+   },
+   "sessions": {
+    "L": 20
+   }
+  },
+  "note": ""
+ },
+ {
+  "id": "7.50",
+  "area": "load",
+  "title": "50 simultaneous viewers on one account (mix of 3 live channels + 3 movies)",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "playing": 50,
+   "upstream": {
+    "live:ch1": 1,
+    "live:ch2": 1,
+    "movie:1001": 6,
+    "movie:1002": 6,
+    "live:ch3": 1
+   },
+   "sessions": {
+    "L": 46
+   }
+  },
+  "note": ""
+ },
+ {
+  "id": "3.1",
+  "area": "simultaneous",
+  "title": "A live + B movie + C episode + E other movie at the same time",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "playing_after_45s": {
+    "A": true,
+    "B": true,
+    "C": true,
+    "E": true
+   },
+   "kB_per_s_last30s": {
+    "A": 116.9,
+    "B": 250.1,
+    "C": 249.0,
+    "E": 250.1
+   },
+   "decoded": {
+    "A": {
+     "codecs": [
+      "aac",
+      "h264"
+     ],
+     "head_frames": 622,
+     "head_decode_errors": {
+      "all": 2,
+      "non_truncation": 0
+     },
+     "pts_advance_s": 28.8
+    },
+    "B": {
+     "codecs": [
+      "aac",
+      "h264"
+     ],
+     "head_frames": 480,
+     "head_decode_errors": {
+      "all": 6,
+      "non_truncation": 0
+     },
+     "pts_advance_s": null
+    },
+    "C": {
+     "codecs": [
+      "aac",
+      "h264"
+     ],
+     "head_frames": 507,
+     "head_decode_errors": {
+      "all": 6,
+      "non_truncation": 0
+     },
+     "pts_advance_s": null
+    },
+    "E": {
+     "codecs": [
+      "aac",
+      "h264"
+     ],
+     "head_frames": 541,
+     "head_decode_errors": {
+      "all": 1,
+      "non_truncation": 0
+     },
+     "pts_advance_s": null
+    }
+   },
+   "bytes_match_provider_file": {
+    "B": true,
+    "E": true,
+    "C": true
+   },
+   "upstream": {
+    "live:ch1": 1,
+    "movie:1001": 1,
+    "movie:1002": 1
+   },
+   "sessions": {
+    "A": 1,
+    "B": 1,
+    "C": 1,
+    "E": 1
+   },
+   "account_count": {
+    "A": 1,
+    "B": 1,
+    "C": 1,
+    "E": 1
+   },
+   "upstream_opened": {
+    "episode:3203": 1,
+    "live:ch1": 1,
+    "movie:1001": 1,
+    "movie:1002": 1
+   }
+  },
+  "note": ""
+ },
+ {
+  "id": "1.1",
+  "area": "import",
+  "title": "Connect with one Xtream API source (player_api.php only, get.php never called)",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "sync_status": "completed",
+   "errors": null,
+   "origin_get_php_requests": 0
+  },
+  "note": ""
+ },
+ {
+  "id": "1.2",
+  "area": "import",
+  "title": "Live categories and channels",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "live_groups": [
+    "POC Live/live"
+   ],
+   "live_channels": 3,
+   "enabled": 3
+  },
+  "note": ""
+ },
+ {
+  "id": "1.3",
+  "area": "import",
+  "title": "VOD categories and movies (with provider metadata)",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "vod_groups": [
+    "POC Movies/vod",
+    "POC Movies (other formats)/vod"
+   ],
+   "movies": 4,
+   "with_plot": 4,
+   "container_extension": {
+    "1001": "mp4",
+    "1002": "mkv",
+    "1003": "ts",
+    "1004": "m3u8"
+   }
+  },
+  "note": ""
+ },
+ {
+  "id": "1.4",
+  "area": "import",
+  "title": "Series categories, series, seasons, episodes",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "series_categories": [
+    "POC Series"
+   ],
+   "series": 2,
+   "seasons": 3,
+   "episodes": 6,
+   "series_B": "S1: E1-E3, S2: E1"
+  },
+  "note": ""
+ },
+ {
+  "id": "1.5",
+  "area": "import",
+  "title": "EPG imported from the same account (xmltv.php) and mapped",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "epg": "POC EPG completed",
+   "epg_channels": 3,
+   "live_channels_mapped": 3
+  },
+  "note": ""
+ },
+ {
+  "id": "1.6",
+  "area": "import",
+  "title": "Refresh: 4 re-syncs (incl. 2 output-format changes, 1 during playback) create no duplicates",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "sync_runs": 5,
+   "all_ids_identical_to_first_import": true,
+   "duplicate_source_ids": 0,
+   "playback_during_resync": "A/B/C kept playing"
+  },
+  "note": ""
+ },
+ {
+  "id": "6.6",
+  "area": "security",
+  "title": "Default admin credentials disabled",
+  "status": "FAIL",
+  "expected": "login refused or server-side block until changed",
+  "observed": {
+   "fresh_install_admin_admin_login": "succeeds",
+   "server_serves_admin_pages_with_default_password": {
+    "/playlist-auths": 200,
+    "/users": 200
+   },
+   "enforcement": "client-side modal only"
+  },
+  "note": ""
+ },
+ {
+  "id": "6.7a",
+  "area": "security",
+  "title": "Admin password hashed",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "algorithm": "bcrypt $2y$12$"
+  },
+  "note": ""
+ },
+ {
+  "id": "6.7b",
+  "area": "security",
+  "title": "Viewer (PlaylistAuth) passwords hashed",
+  "status": "FAIL",
+  "expected": "",
+  "observed": {
+   "playlist_auths.password_equals_plaintext": true
+  },
+  "note": ""
+ },
+ {
+  "id": "6.7c",
+  "area": "security",
+  "title": "Provider credentials at rest",
+  "status": "FAIL",
+  "expected": "",
+  "observed": {
+   "playlists.xtream_config_plaintext": true,
+   "channel_rows_with_creds_in_url": 7
+  },
+  "note": "Needed to build upstream URLs; can be encrypted at rest (Laravel encrypted cast), not hashed"
+ },
+ {
+  "id": "6.8",
+  "area": "security",
+  "title": "Limits cannot be bypassed by reusing shared stream IDs",
+  "status": "FAIL",
+  "expected": "",
+  "observed": {
+   "see": [
+    "4.1b",
+    "4.3",
+    "4.9c",
+    "4.9f",
+    "4.9g",
+    "6.2",
+    "6.2c"
+   ]
+  },
+  "note": ""
+ },
+ {
+  "id": "6.9",
+  "area": "security",
+  "title": "Logo proxy SSRF to internal services",
+  "status": "NOT TESTED",
+  "expected": "",
+  "observed": {
+   "reason": "active SSRF probe was blocked in this session; static review: PrivateNetworkGuard blocks private IPs by default"
+  },
+  "note": ""
+ },
+ {
+  "id": "6.4c",
+  "area": "security",
+  "title": "With enable_logo_proxy=true, provider host absent from API responses",
+  "status": "PARTIAL",
+  "expected": "",
+  "observed": {
+   "plaintext_host_in_api": "none",
+   "logo_proxy_url": "/logo-proxy/<base64(original URL)>/..",
+   "host_recoverable_by_base64_decode": true
+  },
+  "note": ""
+ },
+ {
+  "id": "4.10",
+  "area": "accounting",
+  "title": "VOD session counted until the viewer finishes playing",
+  "status": "FAIL",
+  "expected": "counted for the whole playback",
+  "observed": {
+   "episode_25MB": "proxy read all 24.8 MB in <5 s; session + account count dropped to 0 at t=30 s; viewer played until t=95 s",
+   "movie_50MB": "count dropped at t=130 s while 17 MB remained; B (max 1) then opened a 2nd stream: HTTP 200"
+  },
+  "note": ""
+ },
+ {
+  "id": "5.10",
+  "area": "formats",
+  "title": "Channel switching",
+  "status": "PASS",
+  "expected": "",
+  "observed": {
+   "see": "4.5",
+   "switch_time_s": 0.39,
+   "old_upstream_closed": true
+  },
+  "note": ""
+ },
+ {
+  "id": "5.8-ct",
+  "area": "formats",
+  "title": "Pause root cause experiment (90 s pause, movie)",
+  "status": "INFO",
+  "expected": "",
+  "observed": {
+   "default config via editor": "ends",
+   "default config direct to proxy": "ends",
+   "CLIENT_TIMEOUT=300 direct to proxy": "resumes",
+   "CLIENT_TIMEOUT=300 via editor nginx": "ends (nginx default send_timeout 60 s)",
+   "live 60 s pause with CLIENT_TIMEOUT=300": "resumes, still counted"
+  },
+  "note": ""
+ },
+ {
+  "id": "5.2b",
+  "area": "formats",
+  "title": "HLS live upstream sharing",
+  "status": "FAIL",
+  "expected": "segments fetched once per channel",
+  "observed": {
+   "two_viewers_segments_played": 34,
+   "origin_segment_requests": 34,
+   "origin_playlist_requests": 62
+  },
+  "note": "Each HLS viewer costs its own provider traffic; MPEG-TS output is shared (4.1)"
+ },
+ {
+  "id": "4.11a",
+  "area": "accounting",
+  "title": "Shared live ch1: first viewer (A, owner of the upstream) STOPS; does B continue?",
+  "status": "PASS",
+  "expected": "other viewer unaffected; upstream kept for it",
+  "observed": {
+   "before": {
+    "upstream": {
+     "live:ch1": 1
+    },
+    "sessions": {
+     "A": 1,
+     "B": 1
+    },
+    "account_count": {
+     "A": 1
+    }
+   },
+   "after_first_viewer_left": {
+    "upstream": {
+     "live:ch1": 1
+    },
+    "sessions": {
+     "B": 1
+    },
+    "account_count": {
+     "A": 1
+    }
+   },
+   "other_viewer_still_playing": true,
+   "other_viewer_error": null
+  },
+  "note": ""
+ },
+ {
+  "id": "4.11b",
+  "area": "accounting",
+  "title": "Shared live ch1: first viewer (A) DISCONNECTS abruptly; does B continue?",
+  "status": "PASS",
+  "expected": "other viewer unaffected; upstream kept for it",
+  "observed": {
+   "before": {
+    "upstream": {
+     "live:ch1": 1
+    },
+    "sessions": {
+     "A": 1,
+     "B": 1
+    },
+    "account_count": {
+     "A": 1
+    }
+   },
+   "after_first_viewer_left": {
+    "upstream": {
+     "live:ch1": 1
+    },
+    "sessions": {
+     "B": 1
+    },
+    "account_count": {
+     "A": 1
+    }
+   },
+   "other_viewer_still_playing": true,
+   "other_viewer_error": null
+  },
+  "note": ""
+ },
+ {
+  "id": "4.11c",
+  "area": "accounting",
+  "title": "Same movie: B disconnects abruptly; does E continue?",
+  "status": "PASS",
+  "expected": "other viewer unaffected; upstream kept for it",
+  "observed": {
+   "before": {
+    "upstream": {
+     "movie:1002": 2
+    },
+    "sessions": {
+     "B": 1,
+     "E": 1
+    },
+    "account_count": {
+     "B": 1
+    }
+   },
+   "after_first_viewer_left": {
+    "upstream": {
+     "movie:1002": 1
+    },
+    "sessions": {
+     "E": 1
+    },
+    "account_count": {
+     "B": 1
+    }
+   },
+   "other_viewer_still_playing": true,
+   "other_viewer_error": null
+  },
+  "note": ""
+ },
+ {
+  "id": "4.12",
+  "area": "accounting",
+  "title": "Misattribution: A (max 1) left a shared channel that B still watches; can A start another channel?",
+  "status": "FAIL",
+  "expected": "A allowed (A has no session); B refused a 2nd stream (B max 1)",
+  "observed": {
+   "A_sessions": 0,
+   "A_charged": 1,
+   "A_new_stream_http": 503,
+   "B_watching_A_charged_stream_then_opens_2nd": 200,
+   "account_count_after": {
+    "A": 1,
+    "B": 1
+   },
+   "sessions_after": {
+    "B": 2
+   }
+  },
+  "note": ""
+ }
+]

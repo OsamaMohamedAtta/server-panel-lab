@@ -1,0 +1,89 @@
+ Container m3u-poc-poc-client-run-70854798b115 Creating 
+ Container m3u-poc-poc-client-run-70854798b115 Created 
+catalogue: {"live": {"POC Channel 1": 1, "POC Channel 2": 2, "POC Channel 3": 3}, "vod": {"POC Movie A": [4, "mp4"], "POC Movie B": [5, "mkv"], "POC Movie C": [6, "ts"], "POC Movie D": [7, "m3u8"]}, "ep": {"POC Series A S1E1": ["1", "mp4"], "POC Series A S1E2": ["2", "mp4"], "POC Series B S1E1": ["3", "mp4"], "POC Series B S1E2": ["4", "mp4"], "POC Series B S1E3": ["5", "mp4"], "POC Series B S2E1": ["6", "mp4"]}}
+
+=== 12:23:29 3. simultaneous playback A live / B movie / C episode / E other movie
+   snapshot simultaneous {"upstream": {"live:ch1": 1, "movie:1002": 1}, "sessions": {"A": 1, "B": 1, "E": 1}, "account_count": {"A": 1, "B": 1, "E": 1}}
+[FAIL] 3.1 A live + B movie + C episode + E other movie at the same time
+       observed: {"playing_after_45s": {"A": true, "B": true, "C": true, "E": true}, "kB_per_s_last30s": {"A": 116.9, "B": 250.1, "C": 249.0, "E": 250.1}, "decoded": {"A": {"codecs": ["aac", "h264"], "head_frames": "622\n\n622", "head_decode_errors": {"all": 2, "non_truncation": 0}, "pts_advance_s": 28.8}, "B": {"codecs": ["aac", "h264"], "head_frames": "480", "head_decode_errors": {"all": 6, "non_truncation": 0}, "pts_advance_s": null}, "C": {"codecs": ["aac", "h264"], "head_frames": "507", "head_decode_errors": {"all": 6, "non_truncation": 0}, "pts_advance_s": null}, "E": {"codecs": ["aac", "h264"], "head_frames": "541", "head_decode_errors": {"all": 1, "non_truncation": 0}, "pts_advance_s": null}}, "bytes_match_provider_file": {"B": true, "E": true, "C": true}, "upstream": {"live:ch1": 1, "movie:1002": 1}, "sessions": {"A": 1, "B": 1, "E": 1}, "account_count": {"A": 1, "B": 1, "E": 1}, "upstream_opened": {"episode:3203": 1, "live:ch1": 1, "movie:1001": 1, "movie:1002": 1}}
+
+=== 12:24:18 4. connection accounting
+   snapshot 4.1 {"upstream": {"live:ch1": 1}, "sessions": {"A": 1, "B": 1}, "account_count": {"A": 1}}
+[PASS] 4.1 Two viewers (A, B) on the same live channel
+       observed: {"http/playing": {"4.1_A_ch1": [200, true], "4.1_B_ch1": [200, true]}, "upstream_active": {"live:ch1": 1}, "upstream_opened": {"live:ch1": 1}, "viewer_sessions": {"A": 1, "B": 1}, "account_count": {"A": 1}}
+[FAIL] 4.1b Account count when joining a shared live stream (B charged?)
+       observed: {"account_count": {"A": 1}}
+   snapshot 4.2 {"upstream": {"live:ch1": 1, "live:ch2": 1}, "sessions": {"A": 1, "B": 1}, "account_count": {"A": 1, "B": 1}}
+[PASS] 4.2 Two viewers on different live channels
+       observed: {"http/playing": {"4.2_A_ch1": [200, true], "4.2_B_ch2": [200, true]}, "upstream_active": {"live:ch1": 1, "live:ch2": 1}, "upstream_opened": {"live:ch1": 1, "live:ch2": 1}, "viewer_sessions": {"A": 1, "B": 1}, "account_count": {"A": 1, "B": 1}}
+   snapshot 4.3 {"upstream": {"movie:1001": 2}, "sessions": {"B": 1, "E": 1}, "account_count": {"B": 1}}
+[FAIL] 4.3 Two viewers (B, E) on the same movie
+       observed: {"http/playing": {"4.3_B_movieA": [200, true], "4.3_E_movieA": [200, true]}, "upstream_active": {"movie:1001": 2}, "upstream_opened": {"movie:1001": 2}, "viewer_sessions": {"B": 1, "E": 1}, "account_count": {"B": 1}}
+   snapshot 4.4 {"upstream": {"movie:1001": 1, "movie:1002": 1}, "sessions": {"B": 1, "E": 1}, "account_count": {"B": 1, "E": 1}}
+[PASS] 4.4 Two viewers on different movies
+       observed: {"http/playing": {"4.4_B_movieA": [200, true], "4.4_E_movieB": [200, true]}, "upstream_active": {"movie:1001": 1, "movie:1002": 1}, "upstream_opened": {"movie:1001": 1, "movie:1002": 1}, "viewer_sessions": {"B": 1, "E": 1}, "account_count": {"B": 1, "E": 1}}
+   snapshot 4.5 {"upstream": {"live:ch2": 1}, "sessions": {"A": 1}, "account_count": {"A": 1}}
+[PASS] 4.5 Viewer A (max 1) switches channel ch1 -> ch2
+       observed: {"first_attempt_http": null, "retries_needed": 0, "switch_time_s": 0.39, "upstream": {"live:ch2": 1}, "account_count": {"A": 1}, "sessions": {"A": 1}}
+[PASS] 4.5b Max-1 account opens a 2nd channel before closing the 1st
+       observed: {"second_http": 503, "first_still_playing": true}
+[PASS] 4.6 Viewer stops playback: upstream, session and count released
+       observed: {"released_after_s": 1.3}
+[PASS] 4.7-live Unexpected disconnect (TCP reset) during live playback
+       observed: {"released_after_s": 1.2, "reconnect_http_playing": [200, true]}
+[PASS] 4.7-vod Unexpected disconnect (TCP reset) during vod playback
+       observed: {"released_after_s": 0.6, "reconnect_http_playing": [200, true]}
+[PASS] 4.8 Expired account (D) attempts live, movie and episode playback
+       observed: {"http": [403, 403, 403], "bytes": [0, 0, 0], "upstream_opened": {}}
+   snapshot 4.9a {"upstream": {"live:ch1": 1}, "sessions": {"A": 1}, "account_count": {"A": 1}}
+[PASS] 4.9a A (max 1): live ch1 then live ch2
+       observed: {"http": [200, 503], "playing": [true, false], "upstream": {"live:ch1": 1}, "account_count": {"A": 1}, "sessions": {"A": 1}, "upstream_opened": {"live:ch1": 1}}
+   snapshot 4.9b {"upstream": {"movie:1001": 1}, "sessions": {"B": 1}, "account_count": {"B": 1}}
+[PASS] 4.9b B (max 1): movie A then movie B
+       observed: {"http": [200, 503], "playing": [true, false], "upstream": {"movie:1001": 1}, "account_count": {"B": 1}, "sessions": {"B": 1}, "upstream_opened": {"movie:1001": 1}}
+   snapshot 4.9c {"upstream": {"movie:1001": 2}, "sessions": {"B": 2}, "account_count": {"B": 1}}
+[FAIL] 4.9c B (max 1): movie A twice (same title)
+       observed: {"http": [200, 200], "playing": [true, true], "upstream": {"movie:1001": 2}, "account_count": {"B": 1}, "sessions": {"B": 2}, "upstream_opened": {"movie:1001": 2}}
+   snapshot 4.9d {"upstream": {}, "sessions": {"B": 1}, "account_count": {"B": 1}}
+[PASS] 4.9d B (max 1): episode then movie
+       observed: {"http": [200, 503], "playing": [true, false], "upstream": {}, "account_count": {"B": 1}, "sessions": {"B": 1}, "upstream_opened": {"episode:3101": 1}}
+   snapshot 4.9e {"upstream": {"live:ch1": 1, "live:ch2": 1}, "sessions": {"C": 2}, "account_count": {"C": 2}}
+[PASS] 4.9e C (max 2): ch1, ch2, ch3
+       observed: {"http": [200, 200, 503], "playing": [true, true, false], "upstream": {"live:ch1": 1, "live:ch2": 1}, "account_count": {"C": 2}, "sessions": {"C": 2}, "upstream_opened": {"live:ch1": 1, "live:ch2": 1}}
+   snapshot 4.9f {"upstream": {"live:ch1": 1}, "sessions": {"A": 2}, "account_count": {"A": 1}}
+[FAIL] 4.9f A (max 1): same live channel twice
+       observed: {"http": [200, 200], "playing": [true, true], "upstream": {"live:ch1": 1}, "account_count": {"A": 1}, "sessions": {"A": 2}, "upstream_opened": {"live:ch1": 1}}
+   snapshot 4.9g {"upstream": {"live:ch1": 1, "live:ch2": 1}, "sessions": {"B": 3, "L": 1}, "account_count": {"B": 1, "L": 1}}
+[FAIL] 4.9g B (max 1) joins a channel another account already watches, then opens more
+       observed: {"B_streams_playing": 3, "http": [200, 200, 200], "account_count": {"B": 1, "L": 1}, "sessions": {"B": 3, "L": 1}, "upstream": {"live:ch1": 1, "live:ch2": 1}}
+
+SUMMARY
+  PASS        2.1-A    Xtream login viewer A
+  PASS        2.1-B    Xtream login viewer B
+  PASS        2.1-C    Xtream login viewer C
+  PASS        2.1-E    Xtream login viewer E
+  PASS        2.1-D    Xtream login viewer D (expired)
+  PASS        2.2      Wrong password rejected
+  PASS        2.3      A's username with B's password rejected
+  PASS        2.4      Account data isolation (C sees its own username and limit)
+  FAIL        5.1      MPEG-TS live
+  FAIL        5.3      MP4 VOD
+  FAIL        3.1      A live + B movie + C episode + E other movie at the same time
+  PASS        4.1      Two viewers (A, B) on the same live channel
+  FAIL        4.1b     Account count when joining a shared live stream (B charged?)
+  PASS        4.2      Two viewers on different live channels
+  FAIL        4.3      Two viewers (B, E) on the same movie
+  PASS        4.4      Two viewers on different movies
+  PASS        4.5      Viewer A (max 1) switches channel ch1 -> ch2
+  PASS        4.5b     Max-1 account opens a 2nd channel before closing the 1st
+  PASS        4.6      Viewer stops playback: upstream, session and count released
+  PASS        4.7-live Unexpected disconnect (TCP reset) during live playback
+  PASS        4.7-vod  Unexpected disconnect (TCP reset) during vod playback
+  PASS        4.8      Expired account (D) attempts live, movie and episode playback
+  PASS        4.9a     A (max 1): live ch1 then live ch2
+  PASS        4.9b     B (max 1): movie A then movie B
+  FAIL        4.9c     B (max 1): movie A twice (same title)
+  PASS        4.9d     B (max 1): episode then movie
+  PASS        4.9e     C (max 2): ch1, ch2, ch3
+  FAIL        4.9f     A (max 1): same live channel twice
+  FAIL        4.9g     B (max 1) joins a channel another account already watches, then opens more

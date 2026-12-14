@@ -1,0 +1,22 @@
+ Container m3u-poc-poc-client-run-a57650866653 Creating 
+ Container m3u-poc-poc-client-run-a57650866653 Created 
+catalogue: {"live": {"POC Channel 1": 1, "POC Channel 2": 2, "POC Channel 3": 3}, "vod": {"POC Movie A": [4, "mp4"], "POC Movie B": [5, "mkv"], "POC Movie C": [6, "ts"], "POC Movie D": [7, "m3u8"]}, "ep": {"POC Series A S1E1": ["1", "mp4"], "POC Series A S1E2": ["2", "mp4"], "POC Series B S1E1": ["3", "mp4"], "POC Series B S1E2": ["4", "mp4"], "POC Series B S1E3": ["5", "mp4"], "POC Series B S2E1": ["6", "mp4"]}}
+
+=== 19:40:19 P5-H viewer login guessing
+[PASS] P5.12 Viewer password guessing is limited per client and does not reveal which usernames exist
+       observed: {"wrong_pw_s": [0.253, 0.254, 0.248], "unknown_user_s": [0.254, 0.246, 0.254], "guess_codes": [401], "correct_pw_while_limited": 401, "limited_reply_s": 0.034, "correct_pw_after_60s": 200}
+
+SUMMARY
+  PASS        2.1-A    Xtream login viewer A
+  PASS        2.1-B    Xtream login viewer B
+  PASS        2.1-C    Xtream login viewer C
+  PASS        2.1-E    Xtream login viewer E
+  PASS        2.1-D    Xtream login viewer D (expired)
+  PASS        2.2      Wrong password rejected
+  PASS        2.3      A's username with B's password rejected
+  PASS        2.4      Account data isolation (C sees its own username and limit)
+  PASS        3.1      A live + B movie + C episode + E other movie at the same time
+  PASS        4.1      Two viewers (A, B) on the same live channel
+  PASS        4.1b     Account count when joining a shared live stream (B charged?)
+  PASS        4.2      Two viewers on different live channels
+  PASS        P5.12    Viewer password guessing is limited per client and does not reveal which usernames exist

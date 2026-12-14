@@ -1,0 +1,2 @@
+<?php
+echo json_encode(["episodes_with_provider_pw"=>DB::table("episodes")->where("url","like","%synthetic-test-only%")->count(),"episodes_total"=>DB::table("episodes")->count(),"vod_channels_with_pw"=>DB::table("channels")->where("is_vod",true)->where("url","like","%synthetic-test-only%")->count(),"live_channels_with_pw"=>DB::table("channels")->where("is_vod",false)->where("url","like","%synthetic-test-only%")->count()]), "\n";

@@ -1,0 +1,9 @@
+== live ch2 (20 s, real-time)
+frame=  499 fps= 25 q=-0.0 Lsize=N/A time=00:00:19.98 bitrate=N/A speed=1.02x    
+== movie B mkv, seek to 03:00, decode 20 s
+frame=  499 fps=0.0 q=-0.0 Lsize=N/A time=00:00:19.99 bitrate=N/A speed=68.5x    
+== episode S2E1 mp4, seek to 02:00
+frame=  500 fps=0.0 q=-0.0 Lsize=N/A time=00:00:19.98 bitrate=N/A speed=56.3x    
+== HLS movie D
+Error opening input file http://m3u-editor:36400/movie/poc_viewer_b/<id>/7.m3u8.
+Error opening input files: Invalid data found when processing input

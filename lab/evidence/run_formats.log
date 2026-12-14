@@ -1,0 +1,77 @@
+ Container m3u-poc-poc-client-run-e727ccfe29e9 Creating 
+ Container m3u-poc-poc-client-run-e727ccfe29e9 Created 
+catalogue: {"live": {"POC Channel 1": 1, "POC Channel 2": 2, "POC Channel 3": 3}, "vod": {"POC Movie A": [4, "mp4"], "POC Movie B": [5, "mkv"], "POC Movie C": [6, "ts"], "POC Movie D": [7, "m3u8"]}, "ep": {"POC Series A S1E1": ["1", "mp4"], "POC Series A S1E2": ["2", "mp4"], "POC Series B S1E1": ["3", "mp4"], "POC Series B S1E2": ["4", "mp4"], "POC Series B S1E3": ["5", "mp4"], "POC Series B S2E1": ["6", "mp4"]}}
+
+=== 12:29:29 5. playback formats
+[PASS] 5.1 MPEG-TS live
+       observed: {"http": 200, "content_type": "video/mp2t", "playing": true, "codecs": ["aac", "h264"], "format": "mpegts", "head_frames": 519, "head_decode_errors": {"all": 2, "non_truncation": 0}, "tail_decode_errors": {"all": 32, "non_truncation": 0}, "pts_advance_s": 3.9, "bytes_match_provider_file": null}
+[PASS] 5.3 MP4 VOD
+       observed: {"http": 200, "content_type": "video/mp4", "playing": true, "codecs": ["aac", "h264"], "format": "mov,mp4,m4a,3gp,3g2,mj2", "head_frames": 480, "head_decode_errors": {"all": 6, "non_truncation": 0}, "tail_decode_errors": null, "pts_advance_s": null, "bytes_match_provider_file": true}
+[PASS] 5.4 MKV VOD
+       observed: {"http": 200, "content_type": "video/x-matroska", "playing": true, "codecs": ["aac", "h264"], "format": "matroska,webm", "head_frames": 541, "head_decode_errors": {"all": 1, "non_truncation": 0}, "tail_decode_errors": null, "pts_advance_s": null, "bytes_match_provider_file": true}
+[PASS] 5.5 MPEG-TS VOD
+       observed: {"http": 200, "content_type": "video/mp2t", "playing": true, "codecs": ["aac", "h264"], "format": "mpegts", "head_frames": 502, "head_decode_errors": {"all": 1, "non_truncation": 0}, "tail_decode_errors": null, "pts_advance_s": null, "bytes_match_provider_file": true}
+[PASS] 5.6e MP4 episode
+       observed: {"http": 200, "content_type": "video/mp4", "playing": true, "codecs": ["aac", "h264"], "format": "mov,mp4,m4a,3gp,3g2,mj2", "head_frames": 505, "head_decode_errors": {"all": 6, "non_truncation": 0}, "tail_decode_errors": null, "pts_advance_s": null, "bytes_match_provider_file": true}
+[FAIL] 5.6 HLS VOD (movie with container m3u8)
+       observed: {"http": 200, "content_type": "application/octet-stream", "bytes": 1673, "first_bytes": "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:6.000000,\n/hls/1004/seg_000.ts\n#EXTINF:6.000000,\n/hls/", "segment_error": "<HTTPError 400: 'Bad Request'>", "segment_decodes": null}
+[PASS] 5.7-50 Seek via HTTP Range to 50% of MKV
+       observed: {"http": 206, "content_range": null, "bytes_match_provider_at_offset": true}
+[PASS] 5.7-90 Seek via HTTP Range to 90% of MKV
+       observed: {"http": 206, "content_range": null, "bytes_match_provider_at_offset": true}
+[PASS] 5.7-416 Range beyond end of file
+       observed: {"http": 416}
+   snapshot 5.8-vod-paused {"upstream": {}, "sessions": {}, "account_count": {}}
+[FAIL] 5.8-vod Pause 60 s then resume (movie)
+       observed: {"bytes_before_pause": 2523136, "bytes_10s_after_resume": 198752, "ended": true, "error": null, "upstream_while_paused": {}, "account_count_while_paused": {}}
+   snapshot 5.8-live-paused {"upstream": {"live:ch1": 1}, "sessions": {}, "account_count": {}}
+[FAIL] 5.8-live Pause 60 s then resume (live)
+       observed: {"bytes_before_pause": 1310720, "bytes_10s_after_resume": 2424832, "ended": true, "error": null, "upstream_while_paused": {"live:ch1": 1}, "account_count_while_paused": {}}
+   snapshot 5.9-idle {"upstream": {}, "sessions": {}, "account_count": {}}
+[PASS] 5.9 Idle 5 min on a paused movie, then resume (same socket) or reconnect with Range
+       observed: {"same_socket_bytes_after_resume": 101448, "same_socket_ended": true, "same_socket_error": null, "upstream_while_idle": {}, "account_count_while_idle": {}, "reconnect_http": 206, "reconnect_bytes_match": true}
+   snapshot 5.9-live-idle {"upstream": {}, "sessions": {}, "account_count": {}}
+[PASS] 5.9-live Idle 5 min on paused live, then resume / reopen
+       observed: {"same_socket_bytes_after_resume": 0, "same_socket_error": "IncompleteRead(12282 bytes read)", "upstream_while_idle": {}, "account_count_while_idle": {}, "reopen_http": 200}
+
+SUMMARY
+  PASS        2.1-A    Xtream login viewer A
+  PASS        2.1-B    Xtream login viewer B
+  PASS        2.1-C    Xtream login viewer C
+  PASS        2.1-E    Xtream login viewer E
+  PASS        2.1-D    Xtream login viewer D (expired)
+  PASS        2.2      Wrong password rejected
+  PASS        2.3      A's username with B's password rejected
+  PASS        2.4      Account data isolation (C sees its own username and limit)
+  FAIL        3.1      A live + B movie + C episode + E other movie at the same time
+  PASS        4.1      Two viewers (A, B) on the same live channel
+  FAIL        4.1b     Account count when joining a shared live stream (B charged?)
+  PASS        4.2      Two viewers on different live channels
+  FAIL        4.3      Two viewers (B, E) on the same movie
+  PASS        4.4      Two viewers on different movies
+  PASS        4.5      Viewer A (max 1) switches channel ch1 -> ch2
+  PASS        4.5b     Max-1 account opens a 2nd channel before closing the 1st
+  PASS        4.6      Viewer stops playback: upstream, session and count released
+  PASS        4.7-live Unexpected disconnect (TCP reset) during live playback
+  PASS        4.7-vod  Unexpected disconnect (TCP reset) during vod playback
+  PASS        4.8      Expired account (D) attempts live, movie and episode playback
+  PASS        4.9a     A (max 1): live ch1 then live ch2
+  PASS        4.9b     B (max 1): movie A then movie B
+  FAIL        4.9c     B (max 1): movie A twice (same title)
+  PASS        4.9d     B (max 1): episode then movie
+  PASS        4.9e     C (max 2): ch1, ch2, ch3
+  FAIL        4.9f     A (max 1): same live channel twice
+  FAIL        4.9g     B (max 1) joins a channel another account already watches, then opens more
+  PASS        5.1      MPEG-TS live
+  PASS        5.3      MP4 VOD
+  PASS        5.4      MKV VOD
+  PASS        5.5      MPEG-TS VOD
+  PASS        5.6e     MP4 episode
+  FAIL        5.6      HLS VOD (movie with container m3u8)
+  PASS        5.7-50   Seek via HTTP Range to 50% of MKV
+  PASS        5.7-90   Seek via HTTP Range to 90% of MKV
+  PASS        5.7-416  Range beyond end of file
+  FAIL        5.8-vod  Pause 60 s then resume (movie)
+  FAIL        5.8-live Pause 60 s then resume (live)
+  PASS        5.9      Idle 5 min on a paused movie, then resume (same socket) or reconnect with Range
+  PASS        5.9-live Idle 5 min on paused live, then resume / reopen
