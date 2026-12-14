@@ -1,0 +1,46 @@
+# ---- secrets: never commit ----
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+**/newpw.txt
+**/curpw.txt
+**/initial-admin-password
+
+# ---- lab runtime state (editor config volume, DB, uploads, admin-test volume) ----
+lab/data/
+lab/storage/
+lab/admintest/config/
+pgdata/
+
+# ---- generated build output (scripts/apply-patches.sh, scripts/prepare-lab-images.sh) ----
+build/
+lab/images/proxy/src/
+lab/images/proxy/main.py
+lab/images/editor/overlay/
+lab/images/editor/laravel.tmpl
+lab/images/editor/xtream.tmpl
+
+# ---- large or volatile test output ----
+**/samples/
+lab/evidence*/ctl/
+*.pid
+ctl.out
+ctl.log
+*.mp4
+*.mkv
+*.ts
+!*.d.ts
+*.m3u8
+*.tar.gz
+
+# ---- tooling ----
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+node_modules/
+.DS_Store
