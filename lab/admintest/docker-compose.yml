@@ -1,0 +1,31 @@
+# Throwaway editor for the admin-password tests (fresh install / upgrade). Localhost only.
+name: m3u-admintest
+services:
+  editor:
+    image: ${EDITOR_IMAGE}
+    container_name: m3u-admintest-editor
+    environment:
+      APP_PORT: "36400"
+      APP_URL: http://127.0.0.1:36410
+      DB_CONNECTION: pgsql
+      DB_DATABASE: m3ue
+      DB_HOST: localhost
+      DB_PORT: "5432"
+      DB_USERNAME: m3ue
+      DB_PASSWORD: ${PGPW}
+      ENABLE_POSTGRES: "true"
+      PG_DATABASE: m3ue
+      PG_USER: m3ue
+      PG_PASSWORD: ${PGPW}
+      PG_PORT: "5432"
+      POSTGRES_VERSION: "17"
+      M3U_PROXY_ENABLED: "false"
+      REDIS_ENABLED: "true"
+      TZ: Etc/UTC
+    ports: ["127.0.0.1:36410:36400"]
+    volumes:
+      - ./config:/var/www/config
+      - pg:/var/lib/postgresql/data
+    security_opt: [no-new-privileges:true]
+volumes:
+  pg: {}

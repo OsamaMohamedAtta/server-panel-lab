@@ -1,0 +1,2 @@
+up() { EDITOR_IMAGE=$1 docker compose up -d >/dev/null 2>&1; for i in $(seq 150); do [ "$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:36410/login)" = 200 ] && [ "$(docker logs m3u-admintest-editor 2>&1 | grep -c "${2:-security_hardening}")" -ge 2 ] && sleep 5 && return 0; sleep 2; done; echo "editor not up"; docker logs --tail 30 m3u-admintest-editor; return 1; }
+db() { docker exec m3u-admintest-editor sh -c 'cd /var/www/html && php artisan tinker --execute="$0"' "$1" 2>/dev/null | tail -1; }

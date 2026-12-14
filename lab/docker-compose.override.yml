@@ -1,0 +1,19 @@
+# Lab override: patched images (built FROM the pinned upstream digests, see images/).
+services:
+  m3u-proxy:
+    image: m3u-poc/m3u-proxy:lab
+    environment:
+      - PLAYBACK_AUTH_REQUIRED=true
+      # Only the editor's nginx may assert the viewer IP (X-Real-IP).
+      - PLAYBACK_TRUSTED_PROXIES=127.0.0.1/32,m3u-editor
+    # Bound per-socket TCP buffers (Docker lets these be set per container network
+    # namespace). Unbounded autotuning let ~20 MB of VOD sit in socket buffers between
+    # proxy, nginx and player, i.e. minutes of video still playable after revocation.
+    sysctls:
+      net.ipv4.tcp_wmem: "4096 65536 524288"
+      net.ipv4.tcp_rmem: "4096 131072 524288"
+  m3u-editor:
+    image: m3u-poc/m3u-editor:lab
+    sysctls:
+      net.ipv4.tcp_wmem: "4096 65536 524288"
+      net.ipv4.tcp_rmem: "4096 131072 524288"
