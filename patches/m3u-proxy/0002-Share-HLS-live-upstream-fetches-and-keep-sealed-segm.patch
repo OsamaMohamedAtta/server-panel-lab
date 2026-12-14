@@ -1,0 +1,138 @@
+From 896c57a3c1f094e5b8181435d30f09afeada3bc3 Mon Sep 17 00:00:00 2001
+From: PoC Lab <lab@localhost.invalid>
+Date: Sun, 13 Dec 2026 18:53:18 +0000
+Subject: [PATCH 2/4] Share HLS live upstream fetches and keep sealed segment
+ links stable
+
+- Single-flight cache for HLS media playlists (1 s) and segments (12 s,
+  max 16 MiB): concurrent viewers of the same channel trigger one provider
+  request; each fetch runs in its own task so one viewer disconnecting never
+  cancels it for the others; errors are never cached. Range requests bypass it.
+- Sealed upstream URLs use a synthetic IV derived from (stream, role, url),
+  so a segment keeps the same link across playlist refreshes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01NcJbu6uu4P9CfXUqHX5o7M
+---
+ src/config.py         |  7 ++++++
+ src/playback_auth.py  |  5 +++-
+ src/stream_manager.py | 55 +++++++++++++++++++++++++++++++++++++++----
+ 3 files changed, 61 insertions(+), 6 deletions(-)
+
+diff --git a/src/config.py b/src/config.py
+index a7eb315..c0b123c 100644
+--- a/src/config.py
++++ b/src/config.py
+@@ -188,6 +188,13 @@ class Settings(BaseSettings):
+     # A client whose HTTP connection is still open but which reads nothing (paused
+     # player, TCP backpressure) is kept this long instead of CLIENT_TIMEOUT.
+     PAUSED_CLIENT_TIMEOUT: int = 1800
++    # Viewers of the same HLS stream share upstream fetches: concurrent/recent requests
++    # for the same upstream playlist (within HLS_PLAYLIST_SHARE_SECONDS) or segment
++    # (within HLS_SEGMENT_SHARE_SECONDS) are served from one upstream request.
++    # 0 disables. Segments larger than HLS_SEGMENT_SHARE_MAX_BYTES are not kept.
++    HLS_PLAYLIST_SHARE_SECONDS: float = 1.0
++    HLS_SEGMENT_SHARE_SECONDS: float = 12.0
++    HLS_SEGMENT_SHARE_MAX_BYTES: int = 16 * 1024 * 1024
+ 
+     # Strict Live TS Mode Configuration
+     # Enable strict mode for live MPEG-TS streams to improve playback stability
+diff --git a/src/playback_auth.py b/src/playback_auth.py
+index 6a3baee..b0e6b03 100644
+--- a/src/playback_auth.py
++++ b/src/playback_auth.py
+@@ -87,7 +87,10 @@ def seal_url(url: str, *, stream_id: str, role: str) -> str:
+     """Encrypt-then-MAC an upstream URL so playlists never expose provider hosts or
+     credentials. HMAC-SHA256 keystream (counter mode) + HMAC-SHA256 tag; stdlib only."""
+     payload = json.dumps([role, url], separators=(",", ":")).encode()
+-    nonce = secrets.token_bytes(12)
++    # Synthetic IV (SIV-style): deterministic per (stream, role, url), so a segment keeps
++    # the same link across playlist refreshes (players and caches key on the URI). It only
++    # reveals that two links point to the same upstream URL.
++    nonce = hmac.new(_subkey(b"siv"), stream_id.encode() + b"\0" + payload, hashlib.sha256).digest()[:12]
+     ks = _keystream(nonce, len(payload))
+     ct = bytes(a ^ b for a, b in zip(payload, ks))
+     tag = hmac.new(_subkey(b"mac"), stream_id.encode() + b"\0" + nonce + ct, hashlib.sha256).digest()[:16]
+diff --git a/src/stream_manager.py b/src/stream_manager.py
+index 09fbb21..6d3d424 100644
+--- a/src/stream_manager.py
++++ b/src/stream_manager.py
+@@ -5381,11 +5381,10 @@ class StreamManager:
+                 )
+                 headers = {"User-Agent": stream_info.user_agent}
+                 headers.update(stream_info.headers)
+-                response = await self.http_client.get(current_url, headers=headers)
+-                response.raise_for_status()
+-
+-                content = response.text
+-                final_url = str(response.url)
++                body, final_url, encoding = await self._shared_fetch(
++                    "playlist", current_url, headers, settings.HLS_PLAYLIST_SHARE_SECONDS
++                )
++                content = body.decode(encoding or "utf-8", errors="replace")
+                 stream_info.final_playlist_url = final_url
+ 
+                 # STICKY SESSION HANDLER:
+@@ -5758,6 +5757,43 @@ class StreamManager:
+                 return real_path
+         return None
+ 
++    async def _shared_fetch(self, kind: str, url: str, headers: dict, ttl: float):
++        """GET `url` once for all concurrent callers and reuse the result for `ttl`
++        seconds. Returns (body, final_url, encoding). The fetch runs in its own task,
++        so one viewer disconnecting never cancels it for the others; errors are not
++        cached."""
++        cache = self.__dict__.setdefault("_shared_fetches", {})
++        loop = asyncio.get_running_loop()
++        now = loop.time()
++        if len(cache) > 64:
++            for key, (t, task) in list(cache.items()):
++                if task.done() and now - t > ttl:
++                    cache.pop(key, None)
++        key = (kind, url)
++        entry = cache.get(key)
++        if ttl > 0 and entry:
++            t, task = entry
++            if not task.done() or (now - t <= ttl and not task.cancelled() and task.exception() is None):
++                return await asyncio.shield(task)
++
++        async def fetch():
++            response = await self.http_client.get(url, headers=headers, follow_redirects=True)
++            response.raise_for_status()
++            if len(response.content) > settings.HLS_SEGMENT_SHARE_MAX_BYTES:
++                cache.pop(key, None)
++            return response.content, str(response.url), response.encoding
++
++        task = asyncio.ensure_future(fetch())
++        if ttl > 0:
++            cache[key] = (now, task)
++        try:
++            return await asyncio.shield(task)
++        except asyncio.CancelledError:
++            raise
++        except BaseException:
++            cache.pop(key, None)
++            raise
++
+     async def proxy_hls_segment(
+         self,
+         stream_id: str,
+@@ -5806,6 +5842,15 @@ class StreamManager:
+                                     break
+                                 yield chunk
+                                 bytes_served += len(chunk)
++                    elif not range_header and settings.HLS_SEGMENT_SHARE_SECONDS > 0:
++                        # One upstream request serves every viewer of this segment.
++                        body, _, _ = await self._shared_fetch(
++                            "segment", segment_url, headers, settings.HLS_SEGMENT_SHARE_SECONDS
++                        )
++                        for i in range(0, len(body), 32768):
++                            chunk = body[i : i + 32768]
++                            yield chunk
++                            bytes_served += len(chunk)
+                     else:
+                         async with self.http_client.stream(
+                             "GET", segment_url, headers=headers, follow_redirects=True
+-- 
+2.43.0
+

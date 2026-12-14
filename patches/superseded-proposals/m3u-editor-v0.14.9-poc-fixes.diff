@@ -1,0 +1,208 @@
+diff --git a/app/Http/Controllers/XtreamApiController.php b/app/Http/Controllers/XtreamApiController.php
+index 6331ba08..60fab77e 100644
+--- a/app/Http/Controllers/XtreamApiController.php
++++ b/app/Http/Controllers/XtreamApiController.php
+@@ -472,6 +472,12 @@ public function handleAs(Request $request, $playlist, string $authMethod, string
+                 $activeConnections = M3uProxyService::getPlaylistActiveStreamsCount($playlist);
+             }
+ 
++            // A viewer account must only see its own connection count, not the
++            // playlist-wide total (which also leaks other customers' activity).
++            if ($playlistAuth && $playlist->enable_proxy) {
++                $activeConnections = M3uProxyService::getActiveClientsCountByUsername($playlistAuth->username) ?? 0;
++            }
++
+             $expDate = PlaylistFacade::resolveXtreamExpDate(
+                 $playlist,
+                 $authMethod,
+diff --git a/app/Http/Middleware/EnsurePasswordChanged.php b/app/Http/Middleware/EnsurePasswordChanged.php
+new file mode 100644
+index 00000000..90b39337
+--- /dev/null
++++ b/app/Http/Middleware/EnsurePasswordChanged.php
+@@ -0,0 +1,38 @@
++<?php
++
++namespace App\Http\Middleware;
++
++use Closure;
++use Filament\Facades\Filament;
++use Illuminate\Http\Request;
++use Symfony\Component\HttpFoundation\Response;
++
++/**
++ * Server-side enforcement of `must_change_password`.
++ *
++ * The ForcePasswordChange Livewire modal is only a client-side overlay: without this
++ * middleware every admin page and action is reachable with the default admin/admin
++ * credentials (verified in the integration PoC). While the flag is set, only the
++ * dashboard (which renders the modal), the profile page and logout are allowed.
++ */
++class EnsurePasswordChanged
++{
++    public function handle(Request $request, Closure $next): Response
++    {
++        $user = $request->user();
++
++        if (! $user?->must_change_password || config('auth.auto_login')) {
++            return $next($request);
++        }
++
++        if ($request->routeIs('filament.*.pages.dashboard', 'filament.*.auth.logout', 'filament.*.auth.profile')) {
++            return $next($request);
++        }
++
++        if ($request->expectsJson() || $request->hasHeader('X-Livewire')) {
++            abort(403, 'You must change the default password before continuing.');
++        }
++
++        return redirect(Filament::getCurrentPanel()?->getUrl() ?? '/');
++    }
++}
+diff --git a/app/Providers/Filament/AdminPanelProvider.php b/app/Providers/Filament/AdminPanelProvider.php
+index 42ae9ea1..0b4aea43 100644
+--- a/app/Providers/Filament/AdminPanelProvider.php
++++ b/app/Providers/Filament/AdminPanelProvider.php
+@@ -213,6 +213,10 @@ public function panel(Panel $panel): Panel
+             ->authMiddleware([
+                 Authenticate::class,
+             ])
++            // Enforce the forced password change on the server, for page loads and Livewire actions
++            ->authMiddleware([
++                \App\Http\Middleware\EnsurePasswordChanged::class,
++            ], isPersistent: true)
+             ->viteTheme('resources/css/app.css')
+             ->unsavedChangesAlerts()
+             ->spa()
+diff --git a/app/Services/M3uProxyService.php b/app/Services/M3uProxyService.php
+index db8df801..2df762f2 100644
+--- a/app/Services/M3uProxyService.php
++++ b/app/Services/M3uProxyService.php
+@@ -376,6 +376,36 @@ public static function isChannelActive(Channel $channel): bool
+      * Get active streams count by any metadata field/value combination.
+      * Returns the number of distinct upstream connections (streams), not proxy client count.
+      */
++    /**
++     * Number of connected proxy clients (viewer sessions) for a viewer username.
++     * The editor appends ?username= to every proxy URL it hands out, and m3u-proxy
++     * records it on each client, so this counts sessions on pooled streams too.
++     */
++    public static function getActiveClientsCountByUsername(string $username): ?int
++    {
++        $service = new self;
++
++        if (empty($service->apiBaseUrl) || $username === '') {
++            return null;
++        }
++
++        try {
++            $response = Http::timeout(5)->acceptJson()
++                ->withHeaders($service->apiToken ? ['X-API-Token' => $service->apiToken] : [])
++                ->get($service->apiBaseUrl.'/clients');
++
++            if (! $response->successful()) {
++                return null; // caller falls back to the metadata count
++            }
++
++            return collect($response->json('clients') ?? [])
++                ->filter(fn ($c) => ($c['username'] ?? null) === $username && ($c['is_connected'] ?? true))
++                ->count();
++        } catch (Exception $e) {
++            return null;
++        }
++    }
++
+     public static function getActiveStreamsCountByMetadata(string $field, string $value): int
+     {
+         $service = new self;
+@@ -1044,7 +1074,11 @@ private function checkAndEnforceAuthStreamLimit(int $playlistAuthId, ?int $exclu
+             return true;
+         }
+ 
+-        $activeCount = self::getActiveStreamsCountByMetadata('playlist_auth_id', (string) $playlistAuthId);
++        // Count this account's own viewer sessions. Counting streams by metadata both
++        // misses accounts that joined a pooled stream another account opened, and keeps
++        // charging the opener after it left (both verified in the PoC, tests 4.9g / 4.12).
++        $activeCount = self::getActiveClientsCountByUsername($auth->username)
++            ?? self::getActiveStreamsCountByMetadata('playlist_auth_id', (string) $playlistAuthId);
+ 
+         if ($activeCount < $auth->max_connections) {
+             return true;
+@@ -1066,7 +1100,8 @@ private function checkAndEnforceAuthStreamLimit(int $playlistAuthId, ?int $exclu
+                 ]);
+ 
+                 usleep(100000); // 100ms — allow proxy to clean up before re-counting
+-                $activeCount = self::getActiveStreamsCountByMetadata('playlist_auth_id', (string) $playlistAuthId);
++                $activeCount = self::getActiveClientsCountByUsername($auth->username)
++                    ?? self::getActiveStreamsCountByMetadata('playlist_auth_id', (string) $playlistAuthId);
+             }
+         }
+ 
+@@ -1318,6 +1353,13 @@ public function getChannelUrl($playlist, $channel, ?Request $request = null, ?St
+         if (! $profile) {
+             $existingStreamId = $this->findExistingPooledStream($originalChannelId, $originalPlaylistUuid, null, null, 'channel', $normalizeLiveOutput);
+ 
++            // A viewer joining a pooled stream is still a viewer: apply the per-account
++            // limit before handing out the shared stream (previously skipped entirely).
++            if ($existingStreamId && ! $isTimeshiftRequest && $playlistAuthId
++                && ! $this->checkAndEnforceAuthStreamLimit($playlistAuthId, $id)) {
++                abort(503, 'You have reached your maximum allowed concurrent streams.');
++            }
++
+             if ($existingStreamId && ! $isTimeshiftRequest) {
+                 Log::debug('Reusing existing pooled direct stream (bypassing capacity check)', [
+                     'stream_id' => $existingStreamId,
+@@ -3234,8 +3276,25 @@ protected function appendProxyTraceParams(string $url, ?string $username = null)
+         }
+ 
+         $separator = parse_url($url, PHP_URL_QUERY) ? '&' : '?';
+-
+-        return $url.$separator.http_build_query(['username' => $username]);
++        $params = ['username' => $username];
++
++        // Signed playback grant (requires m3u-proxy PLAYBACK_SIGNING_REQUIRED=true):
++        // binds the URL to this stream, this viewer, an expiry and the viewer's
++        // session limit, so a copied URL can't be replayed or shared beyond the limit.
++        if (config('proxy.playback_signing', false) && $this->apiToken
++            && preg_match('#/(?:stream|hls)/([A-Za-z0-9_-]+)#', $url, $m)) {
++            $auth = PlaylistAuth::where('username', $username)->first();
++            $params['pexp'] = (string) (time() + (int) config('proxy.playback_url_ttl', 21600));
++            $params['pmax'] = (string) ((int) ($auth?->max_connections ?? 0));
++            $payload = json_encode(['playback', $m[1], $username, (int) $params['pexp'], (int) $params['pmax']]);
++            // Same key derivation as m3u-proxy url_signing._derive_key (cached: PBKDF2 is slow on purpose)
++            $key = Cache::rememberForever('m3u_proxy_signing_key:'.hash('sha256', $this->apiToken),
++                fn () => base64_encode(hash_pbkdf2('sha256', $this->apiToken, 'm3u-proxy-url-signing', 600000, 32, true)));
++            $digest = hash_hmac('sha256', $payload, base64_decode($key), true);
++            $params['psig'] = rtrim(strtr(base64_encode(substr($digest, 0, 16)), '+/', '-_'), '=');
++        }
++
++        return $url.$separator.http_build_query($params);
+     }
+ 
+     /**
+diff --git a/config/proxy.php b/config/proxy.php
+index 72806a13..73594f3c 100644
+--- a/config/proxy.php
++++ b/config/proxy.php
+@@ -88,4 +88,7 @@
+     // Grace period after a new on-demand start where idle-stop is skipped.
+     // This allows initial player buffering and first segment pulls to occur.
+     'broadcast_on_demand_startup_grace_seconds' => (int) env('BROADCAST_ON_DEMAND_STARTUP_GRACE_SECONDS', 30),
++    // Signed playback URLs (pair with m3u-proxy PLAYBACK_SIGNING_REQUIRED=true)
++    'playback_signing' => env('M3U_PROXY_PLAYBACK_SIGNING', false),
++    'playback_url_ttl' => (int) env('M3U_PROXY_PLAYBACK_URL_TTL', 21600),
+ ];
+diff --git a/docker/8.4/nginx/laravel.conf b/docker/8.4/nginx/laravel.conf
+index 3244777e..f8677d94 100644
+--- a/docker/8.4/nginx/laravel.conf
++++ b/docker/8.4/nginx/laravel.conf
+@@ -84,6 +84,9 @@ server {
+         proxy_read_timeout 3600s;
+         proxy_connect_timeout 75s;
+         proxy_send_timeout 3600s;
++        # Players that pause stop reading; nginx's default send_timeout (60 s) then
++        # closes the viewer connection. Allow long pauses on the stream route.
++        send_timeout 3600s;
+ 
+         # Buffering settings for streaming
+         proxy_buffering off;

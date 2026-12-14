@@ -1,0 +1,8 @@
+3a975dd13fcb747ac041b03ea048349252fe643ed088eab9ba502430cf26bbbb  m3u-editor/0001-Security-fixes-playback-sessions-hashed-viewer-passw.patch
+73574ec3abd4e8bda83dd286d8ab4ce70a7fdbbf287229e2347c1639d6bb6e30  m3u-editor/0002-Keep-the-generated-initial-admin-password-on-the-per.patch
+9b7f01ff7f52a137bbf9e0052276933baddd0c5418371da37512ac17f6e70810  m3u-editor/0003-Do-not-create-or-rotate-admin-logins-in-the-jobs-dat.patch
+50d171a5d7df1c4926d1b668f1d07cf36a0fd1411b3a10ad0159e559322b7be3  m3u-editor/0004-Limit-viewer-password-guessing-and-hide-which-userna.patch
+d3a47a5347853b28439a6e6ed07df1b9a1b919869a91184235d0e2c7969db80e  m3u-proxy/0001-Per-viewer-playback-authorization-and-atomic-session.patch
+c9b132041e31b59ed91f637919e685801fa57e258132389e6b8fdbacf369419f  m3u-proxy/0002-Share-HLS-live-upstream-fetches-and-keep-sealed-segm.patch
+034d207ad9dbe134bc3682d4d030f5656e02e8f0062ffe49e3475008d819109a  m3u-proxy/0003-Never-log-playback-session-tokens-or-sealed-upstream.patch
+33d9f195983d6be7cf574bb6c59e9ea92f2b8ebe25b2c75cfe30a043530cd86c  m3u-proxy/0004-Stream-shared-HLS-segments-as-they-arrive-tests-for-.patch

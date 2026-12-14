@@ -1,0 +1,58 @@
+From 65a802901942fcf902c8504594bcda2880eae31b Mon Sep 17 00:00:00 2001
+From: poc <poc@localhost>
+Date: Sun, 13 Dec 2026 12:26:33 +0000
+Subject: [PATCH] PoC fix: sign proxy playback URLs (username, expiry, session
+ limit)
+
+---
+ app/Services/M3uProxyService.php | 21 +++++++++++++++++++--
+ config/proxy.php                 |  3 +++
+ 2 files changed, 22 insertions(+), 2 deletions(-)
+
+diff --git a/app/Services/M3uProxyService.php b/app/Services/M3uProxyService.php
+index a065dda9..86075926 100644
+--- a/app/Services/M3uProxyService.php
++++ b/app/Services/M3uProxyService.php
+@@ -3279,8 +3279,25 @@ protected function appendProxyTraceParams(string $url, ?string $username = null)
+         }
+ 
+         $separator = parse_url($url, PHP_URL_QUERY) ? '&' : '?';
+-
+-        return $url.$separator.http_build_query(['username' => $username]);
++        $params = ['username' => $username];
++
++        // Signed playback grant (requires m3u-proxy PLAYBACK_SIGNING_REQUIRED=true):
++        // binds the URL to this stream, this viewer, an expiry and the viewer's
++        // session limit, so a copied URL can't be replayed or shared beyond the limit.
++        if (config('proxy.playback_signing', false) && $this->apiToken
++            && preg_match('#/(?:stream|hls)/([A-Za-z0-9_-]+)#', $url, $m)) {
++            $auth = PlaylistAuth::where('username', $username)->first();
++            $params['pexp'] = (string) (time() + (int) config('proxy.playback_url_ttl', 21600));
++            $params['pmax'] = (string) ((int) ($auth?->max_connections ?? 0));
++            $payload = json_encode(['playback', $m[1], $username, (int) $params['pexp'], (int) $params['pmax']]);
++            // Same key derivation as m3u-proxy url_signing._derive_key (cached: PBKDF2 is slow on purpose)
++            $key = Cache::rememberForever('m3u_proxy_signing_key:'.hash('sha256', $this->apiToken),
++                fn () => base64_encode(hash_pbkdf2('sha256', $this->apiToken, 'm3u-proxy-url-signing', 600000, 32, true)));
++            $digest = hash_hmac('sha256', $payload, base64_decode($key), true);
++            $params['psig'] = rtrim(strtr(base64_encode(substr($digest, 0, 16)), '+/', '-_'), '=');
++        }
++
++        return $url.$separator.http_build_query($params);
+     }
+ 
+     /**
+diff --git a/config/proxy.php b/config/proxy.php
+index 72806a13..73594f3c 100644
+--- a/config/proxy.php
++++ b/config/proxy.php
+@@ -88,4 +88,7 @@
+     // Grace period after a new on-demand start where idle-stop is skipped.
+     // This allows initial player buffering and first segment pulls to occur.
+     'broadcast_on_demand_startup_grace_seconds' => (int) env('BROADCAST_ON_DEMAND_STARTUP_GRACE_SECONDS', 30),
++    // Signed playback URLs (pair with m3u-proxy PLAYBACK_SIGNING_REQUIRED=true)
++    'playback_signing' => env('M3U_PROXY_PLAYBACK_SIGNING', false),
++    'playback_url_ttl' => (int) env('M3U_PROXY_PLAYBACK_URL_TTL', 21600),
+ ];
+-- 
+2.43.0
+

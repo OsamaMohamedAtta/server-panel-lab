@@ -1,0 +1,1527 @@
+From fa118b4b8d575648b220fc744dc481343b0f4211 Mon Sep 17 00:00:00 2001
+From: PoC Lab <lab@localhost.invalid>
+Date: Sun, 13 Dec 2026 14:06:28 +0000
+Subject: [PATCH 1/4] Security fixes: playback sessions, hashed viewer
+ passwords, admin hardening
+
+- Every proxied playback URL carries an owner-bound proxy session token
+  reserved before any upstream is opened (atomic per-account limit,
+  joiners of shared streams charged, stop-oldest revokes one session).
+  Identity comes from server-side request attributes, never request input.
+- PlaylistAuth changes (password, username, disable, expiry, delete)
+  revoke or update live sessions; user_info.active_cons is the caller's
+  own session count.
+- PlaylistAuth passwords are stored as hashes (cast + migration); all
+  credential lookups verify with Hash::check (positive results cached
+  under a key bound to the stored hash).
+- Provider credentials in xtream_config are encrypted at rest.
+- No default admin/admin: random or ADMIN_INITIAL_PASSWORD, rotated on
+  upgrade; must_change_password enforced server-side (EnsurePasswordChanged).
+- Logo proxy uses opaque authenticated tokens; with the stream proxy on,
+  artwork is always proxied so provider hosts are not exposed.
+- Dispatcharr /proxy/ts/stream requires a valid bearer token.
+- HLS VOD is served through the proxy's HLS rewriter.
+- nginx send_timeout 1800s for paused players.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01NcJbu6uu4P9CfXUqHX5o7M
+---
+ app/Casts/EncryptedXtreamConfig.php           |  68 ++++++
+ .../GuestPanel/Pages/Concerns/HasGuestDvr.php |   2 +-
+ .../GuestPanel/Pages/GuestAioStreams.php      |   2 +-
+ .../GuestPanel/Pages/GuestRequestContent.php  |   2 +-
+ .../PlaylistAuths/PlaylistAuthResource.php    |   6 +-
+ .../Controllers/Api/DispatcharrController.php |   6 +-
+ .../Controllers/Api/M3uProxyApiController.php |  81 +++++--
+ app/Http/Controllers/LogoProxyController.php  |  54 ++++-
+ .../PlaylistGenerateController.php            |  11 +-
+ .../Controllers/WatchProgressController.php   |   2 +-
+ app/Http/Controllers/XtreamApiController.php  |  10 +-
+ .../Controllers/XtreamStreamController.php    |  44 ++--
+ app/Http/Middleware/EnsurePasswordChanged.php |  65 ++++++
+ app/Models/CustomPlaylist.php                 |  10 +
+ app/Models/MergedPlaylist.php                 |  10 +
+ app/Models/Playlist.php                       |  12 +-
+ app/Models/PlaylistAlias.php                  |  12 +-
+ app/Models/PlaylistAuth.php                   |  79 +++++++
+ app/Providers/Filament/AdminPanelProvider.php |   4 +
+ app/Services/M3uProxyService.php              |  15 +-
+ app/Services/PlaybackSessionService.php       | 203 ++++++++++++++++++
+ app/Services/PlaylistCredentialResolver.php   |   2 +-
+ app/Services/PlaylistService.php              |  18 +-
+ app/Services/XtreamLoginAuthenticator.php     |   2 +-
+ bootstrap/app.php                             |   2 +
+ config/proxy.php                              |   8 +-
+ .../2024_12_17_203030_create_admin_user.php   |  20 +-
+ .../2026_12_13_100000_security_hardening.php  |  76 +++++++
+ docker/8.4/nginx/laravel.conf                 |   4 +
+ docker/8.4/nginx/xtream.conf                  |   4 +
+ .../views/livewire/xtream-api-info.blade.php  |   8 +-
+ 31 files changed, 775 insertions(+), 67 deletions(-)
+ create mode 100644 app/Casts/EncryptedXtreamConfig.php
+ create mode 100644 app/Http/Middleware/EnsurePasswordChanged.php
+ create mode 100644 app/Services/PlaybackSessionService.php
+ create mode 100644 database/migrations/2026_12_13_100000_security_hardening.php
+
+diff --git a/app/Casts/EncryptedXtreamConfig.php b/app/Casts/EncryptedXtreamConfig.php
+new file mode 100644
+index 00000000..7189e016
+--- /dev/null
++++ b/app/Casts/EncryptedXtreamConfig.php
+@@ -0,0 +1,68 @@
++<?php
++
++namespace App\Casts;
++
++use Illuminate\Contracts\Database\Eloquent\CastsAttributes;
++use Illuminate\Database\Eloquent\Model;
++use Illuminate\Support\Facades\Crypt;
++
++/**
++ * xtream_config as an array whose provider credentials (username/password) are
++ * encrypted at rest with the application key (AES-256-CBC + HMAC via Crypt).
++ * The JSON structure is unchanged, so every reader keeps working; values carry
++ * an "enc:" prefix in the database. Handles a single config (Playlist) and a
++ * list of configs (PlaylistAlias). Plaintext rows (before the migration) still read.
++ */
++class EncryptedXtreamConfig implements CastsAttributes
++{
++    public const FIELDS = ['username', 'password'];
++
++    public const PREFIX = 'enc:';
++
++    public function get(Model $model, string $key, mixed $value, array $attributes): mixed
++    {
++        if ($value === null) {
++            return null;
++        }
++        $data = is_array($value) ? $value : json_decode((string) $value, true);
++
++        return is_array($data) ? self::map($data, fn ($v) => self::decrypt($v)) : $data;
++    }
++
++    public function set(Model $model, string $key, mixed $value, array $attributes): mixed
++    {
++        if ($value === null) {
++            return [$key => null];
++        }
++        $data = is_array($value) ? $value : json_decode((string) $value, true);
++        if (! is_array($data)) {
++            return [$key => json_encode($value)];
++        }
++
++        return [$key => json_encode(self::map($data, fn ($v) => self::encrypt($v)))];
++    }
++
++    public static function map(array $data, callable $fn): array
++    {
++        if (array_is_list($data)) {
++            return array_map(fn ($item) => is_array($item) ? self::map($item, $fn) : $item, $data);
++        }
++        foreach (self::FIELDS as $field) {
++            if (isset($data[$field]) && is_string($data[$field]) && $data[$field] !== '') {
++                $data[$field] = $fn($data[$field]);
++            }
++        }
++
++        return $data;
++    }
++
++    public static function encrypt(string $v): string
++    {
++        return str_starts_with($v, self::PREFIX) ? $v : self::PREFIX.Crypt::encryptString($v);
++    }
++
++    public static function decrypt(string $v): string
++    {
++        return str_starts_with($v, self::PREFIX) ? Crypt::decryptString(substr($v, strlen(self::PREFIX))) : $v;
++    }
++}
+diff --git a/app/Filament/GuestPanel/Pages/Concerns/HasGuestDvr.php b/app/Filament/GuestPanel/Pages/Concerns/HasGuestDvr.php
+index 3b50153f..95dd9c5e 100644
+--- a/app/Filament/GuestPanel/Pages/Concerns/HasGuestDvr.php
++++ b/app/Filament/GuestPanel/Pages/Concerns/HasGuestDvr.php
+@@ -27,7 +27,7 @@ public static function getCurrentPlaylistAuth(): ?PlaylistAuth
+         }
+ 
+         return PlaylistAuth::where('username', $credentials['username'])
+-            ->where('password', $credentials['password'])
++            ->whereKey(PlaylistAuth::idsForCredentials($credentials['username'], $credentials['password']))
+             ->where('enabled', true)
+             ->first();
+     }
+diff --git a/app/Filament/GuestPanel/Pages/GuestAioStreams.php b/app/Filament/GuestPanel/Pages/GuestAioStreams.php
+index ff06544b..4b27f416 100644
+--- a/app/Filament/GuestPanel/Pages/GuestAioStreams.php
++++ b/app/Filament/GuestPanel/Pages/GuestAioStreams.php
+@@ -83,7 +83,7 @@ public static function canAccess(): bool
+ 
+         if (($authResult[1] ?? null) === 'playlist_auth') {
+             $auth = PlaylistAuth::where('username', $username)
+-                ->where('password', $password)
++                ->whereKey(PlaylistAuth::idsForCredentials($username, $password))
+                 ->where('enabled', true)
+                 ->where(function ($query) {
+                     $query->whereNull('expires_at')
+diff --git a/app/Filament/GuestPanel/Pages/GuestRequestContent.php b/app/Filament/GuestPanel/Pages/GuestRequestContent.php
+index 4743e028..bb7a736f 100644
+--- a/app/Filament/GuestPanel/Pages/GuestRequestContent.php
++++ b/app/Filament/GuestPanel/Pages/GuestRequestContent.php
+@@ -86,7 +86,7 @@ public static function canAccess(): bool
+ 
+         if (($authResult[1] ?? null) === 'playlist_auth') {
+             $auth = PlaylistAuth::where('username', $username)
+-                ->where('password', $password)
++                ->whereKey(PlaylistAuth::idsForCredentials($username, $password))
+                 ->where('enabled', true)
+                 ->where(function ($query) {
+                     $query->whereNull('expires_at')
+diff --git a/app/Filament/Resources/PlaylistAuths/PlaylistAuthResource.php b/app/Filament/Resources/PlaylistAuths/PlaylistAuthResource.php
+index 6faab078..9b9237e4 100644
+--- a/app/Filament/Resources/PlaylistAuths/PlaylistAuthResource.php
++++ b/app/Filament/Resources/PlaylistAuths/PlaylistAuthResource.php
+@@ -374,7 +374,11 @@ public static function getForm(): array
+                             TextInput::make('password')
+                                 ->label(__('Password'))
+                                 ->password()
+-                                ->required()
++                                // Stored as a hash: never shown again; leave empty to keep it.
++                                ->required(fn (string $operation): bool => $operation === 'create')
++                                ->formatStateUsing(fn (): ?string => null)
++                                ->dehydrated(fn (?string $state): bool => filled($state))
++                                ->helperText(__('Shown only while typing. Leave empty to keep the current password.'))
+                                 ->rules([new UrlSafeCredential])
+                                 ->revealable()
+                                 ->suffixAction(GeneratePasswordAction::make())
+diff --git a/app/Http/Controllers/Api/DispatcharrController.php b/app/Http/Controllers/Api/DispatcharrController.php
+index 4fceeba2..4db1fefd 100644
+--- a/app/Http/Controllers/Api/DispatcharrController.php
++++ b/app/Http/Controllers/Api/DispatcharrController.php
+@@ -276,10 +276,12 @@ public function proxyStream(Request $request, string $uuid): RedirectResponse|Js
+             }
+         }
+ 
+-        // Fallback: find any playlist that owns this channel
++        // No anonymous fallback: without a valid bearer token anyone who learned a
++        // channel UUID could play it through the proxy with no account or limit.
+         if (! $playlist) {
+-            $playlist = $channel->playlist;
++            return response()->json(['error' => 'Unauthorized'], 401);
+         }
++        \App\Services\PlaybackSessionService::setOwner($request, null, $playlist, 'dispatcharr');
+ 
+         if (! $playlist) {
+             return response()->json(['error' => 'Playlist not found'], 404);
+diff --git a/app/Http/Controllers/Api/M3uProxyApiController.php b/app/Http/Controllers/Api/M3uProxyApiController.php
+index f0ed84c1..fab69460 100644
+--- a/app/Http/Controllers/Api/M3uProxyApiController.php
++++ b/app/Http/Controllers/Api/M3uProxyApiController.php
+@@ -13,6 +13,7 @@
+ use App\Services\M3uProxyService;
+ use App\Services\MediaSourcePreferenceService;
+ use App\Services\NetworkBroadcastService;
++use App\Services\PlaybackSessionService;
+ use App\Services\PlaylistService;
+ use App\Services\ProfileService;
+ use App\Services\StreamHistoryRecorder;
+@@ -45,8 +46,9 @@ public function channel(Request $request, $id, $uuid = null)
+ 
+         [$channel, $uuid] = $this->preferMediaServerSource($request, $channel, $uuid);
+ 
+-        $username = $request->input('username', $request->header('X-Username'));
+-        $playlistAuthId = $request->input('playlist_auth_id') ? (int) $request->input('playlist_auth_id') : null;
++        // Trusted identity only (set by the controller that authenticated the viewer).
++        $username = $request->attributes->get('playback_username');
++        $playlistAuthId = $request->attributes->get('playlist_auth_id') ? (int) $request->attributes->get('playlist_auth_id') : null;
+ 
+         // If UUID provided, resolve that specific playlist (e.g., merged playlist)
+         // Otherwise fall back to the channel's effective playlist
+@@ -87,8 +89,11 @@ public function channel(Request $request, $id, $uuid = null)
+         $profile = $channel->streamProfile ?? $playlistProfile;
+         $profile = app(StreamProfileRuleEvaluator::class)->unwrap($profile, $channel->stream_stats);
+ 
+-        $url = app(M3uProxyService::class)
+-            ->getChannelUrl(
++        $playbackSessions = app(PlaybackSessionService::class);
++        $session = $playbackSessions->reserve($request, ($channel->is_vod ? 'vod' : (PlaylistService::isTimeshiftRequest($request) ? 'timeshift' : 'live')), (float) ($channel->info['duration_secs'] ?? 0));
++        try {
++            $url = app(M3uProxyService::class)
++                ->getChannelUrl(
+                 $playlist,
+                 $channel,
+                 $request,
+@@ -96,6 +101,13 @@ public function channel(Request $request, $id, $uuid = null)
+                 $username,
+                 $playlistAuthId
+             );
++        } catch (\Throwable $e) {
++            if ($session) {
++                $playbackSessions->revoke($session['sid'], 'failed');
++            }
++            throw $e;
++        }
++        $url = $playbackSessions->attach($session, $url);
+ 
+         $response = redirect($this->appendClientId($url, $request));
+ 
+@@ -123,8 +135,9 @@ public function episode(Request $request, $id, $uuid = null)
+ 
+         [$episode, $uuid] = $this->preferMediaServerSource($request, $episode, $uuid);
+ 
+-        $username = $request->input('username', $request->header('X-Username'));
+-        $playlistAuthId = $request->input('playlist_auth_id') ? (int) $request->input('playlist_auth_id') : null;
++        // Trusted identity only (set by the controller that authenticated the viewer).
++        $username = $request->attributes->get('playback_username');
++        $playlistAuthId = $request->attributes->get('playlist_auth_id') ? (int) $request->attributes->get('playlist_auth_id') : null;
+ 
+         // If UUID provided, resolve that specific playlist (e.g., merged playlist)
+         // Otherwise fall back to the episode's playlist
+@@ -157,8 +170,11 @@ public function episode(Request $request, $id, $uuid = null)
+                 ->first();
+         }
+ 
+-        $url = app(M3uProxyService::class)
+-            ->getEpisodeUrl(
++        $playbackSessions = app(PlaybackSessionService::class);
++        $session = $playbackSessions->reserve($request, 'episode', (float) ($episode->info['duration_secs'] ?? 0));
++        try {
++            $url = app(M3uProxyService::class)
++                ->getEpisodeUrl(
+                 $playlist,
+                 $episode,
+                 $profile,
+@@ -166,6 +182,13 @@ public function episode(Request $request, $id, $uuid = null)
+                 $request,
+                 $playlistAuthId
+             );
++        } catch (\Throwable $e) {
++            if ($session) {
++                $playbackSessions->revoke($session['sid'], 'failed');
++            }
++            throw $e;
++        }
++        $url = $playbackSessions->attach($session, $url);
+ 
+         return redirect($this->appendClientId($url, $request));
+     }
+@@ -193,8 +216,9 @@ public function channelPlayer(Request $request, $id, $uuid = null)
+             $playlist = $channel->getEffectivePlaylist();
+         }
+ 
+-        $username = $request->input('username', $request->header('X-Username'));
+-        $playlistAuthId = $request->input('playlist_auth_id') ? (int) $request->input('playlist_auth_id') : null;
++        // Trusted identity only (set by the controller that authenticated the viewer).
++        $username = $request->attributes->get('playback_username');
++        $playlistAuthId = $request->attributes->get('playlist_auth_id') ? (int) $request->attributes->get('playlist_auth_id') : null;
+ 
+         // Channel-level profile takes priority over the global in-app player default.
+         // Playlist-level stream profiles are for external clients only — they should not
+@@ -208,8 +232,11 @@ public function channelPlayer(Request $request, $id, $uuid = null)
+             ?? ($globalProfileId ? StreamProfile::find($globalProfileId) : null);
+         $profile = app(StreamProfileRuleEvaluator::class)->unwrap($profile, $channel->stream_stats);
+ 
+-        $url = app(M3uProxyService::class)
+-            ->getChannelUrl(
++        $playbackSessions = app(PlaybackSessionService::class);
++        $session = $playbackSessions->reserve($request, ($channel->is_vod ? 'vod' : (PlaylistService::isTimeshiftRequest($request) ? 'timeshift' : 'live')), (float) ($channel->info['duration_secs'] ?? 0));
++        try {
++            $url = app(M3uProxyService::class)
++                ->getChannelUrl(
+                 $playlist,
+                 $channel,
+                 $request,
+@@ -217,6 +244,13 @@ public function channelPlayer(Request $request, $id, $uuid = null)
+                 $username,
+                 $playlistAuthId
+             );
++        } catch (\Throwable $e) {
++            if ($session) {
++                $playbackSessions->revoke($session['sid'], 'failed');
++            }
++            throw $e;
++        }
++        $url = $playbackSessions->attach($session, $url);
+ 
+         return redirect($this->appendClientId($url, $request));
+     }
+@@ -242,8 +276,9 @@ public function episodePlayer(Request $request, $id, $uuid = null)
+             $playlist = $episode->playlist;
+         }
+ 
+-        $username = $request->input('username', $request->header('X-Username'));
+-        $playlistAuthId = $request->input('playlist_auth_id') ? (int) $request->input('playlist_auth_id') : null;
++        // Trusted identity only (set by the controller that authenticated the viewer).
++        $username = $request->attributes->get('playback_username');
++        $playlistAuthId = $request->attributes->get('playlist_auth_id') ? (int) $request->attributes->get('playlist_auth_id') : null;
+ 
+         // Use in-app player VOD transcoding profile (from Preferences > In-App Player Transcoding).
+         // Playlist-level stream profiles are for external clients only — they should not
+@@ -252,8 +287,11 @@ public function episodePlayer(Request $request, $id, $uuid = null)
+         $profileId = $settings->default_vod_stream_profile_id ?? null;
+         $profile = $profileId ? StreamProfile::find($profileId) : null;
+ 
+-        $url = app(M3uProxyService::class)
+-            ->getEpisodeUrl(
++        $playbackSessions = app(PlaybackSessionService::class);
++        $session = $playbackSessions->reserve($request, 'episode', (float) ($episode->info['duration_secs'] ?? 0));
++        try {
++            $url = app(M3uProxyService::class)
++                ->getEpisodeUrl(
+                 $playlist,
+                 $episode,
+                 $profile,
+@@ -261,6 +299,13 @@ public function episodePlayer(Request $request, $id, $uuid = null)
+                 $request,
+                 $playlistAuthId
+             );
++        } catch (\Throwable $e) {
++            if ($session) {
++                $playbackSessions->revoke($session['sid'], 'failed');
++            }
++            throw $e;
++        }
++        $url = $playbackSessions->attach($session, $url);
+ 
+         return redirect($this->appendClientId($url, $request));
+     }
+@@ -850,6 +895,10 @@ protected function handleBroadcastFailed(Network $network, array $data, NetworkB
+      */
+     private function appendClientId(string $url, Request $request): string
+     {
++        // Session URLs carry their own proxy-assigned client identity.
++        if (PlaybackSessionService::enabled()) {
++            return $url;
++        }
+         $clientId = $request->input('client_id');
+ 
+         if (is_string($clientId) && preg_match('/^[\w-]{1,128}$/', $clientId)) {
+diff --git a/app/Http/Controllers/LogoProxyController.php b/app/Http/Controllers/LogoProxyController.php
+index 97221c6e..7ce39720 100644
+--- a/app/Http/Controllers/LogoProxyController.php
++++ b/app/Http/Controllers/LogoProxyController.php
+@@ -25,7 +25,13 @@ public function serveLogo(Request $request, string $encodedUrl, ?string $filenam
+     {
+         try {
+             // Decode the URL
+-            $originalUrl = base64_decode(strtr($encodedUrl, '-_', '+/').str_repeat('=', (4 - strlen($encodedUrl) % 4) % 4));
++            $originalUrl = self::openToken($encodedUrl);
++            if ($originalUrl === null) {
++                if (! config('proxy.logo_proxy_allow_legacy_urls', false)) {
++                    return $this->returnPlaceholder();
++                }
++                $originalUrl = base64_decode(strtr($encodedUrl, '-_', '+/').str_repeat('=', (4 - strlen($encodedUrl) % 4) % 4));
++            }
+ 
+             // Validate the decoded URL
+             if (! filter_var($originalUrl, FILTER_VALIDATE_URL)) {
+@@ -60,6 +66,50 @@ public function serveLogo(Request $request, string $encodedUrl, ?string $filenam
+         }
+     }
+ 
++    /**
++     * Opaque logo token: AES-256-CBC with a synthetic IV (HMAC of the URL) and an
++     * HMAC tag. Deterministic (stable, cacheable URLs) but neither readable nor
++     * forgeable, so the route only fetches URLs this application issued and the
++     * provider's host never appears in artwork links.
++     */
++    public static function sealToken(string $url): string
++    {
++        [$encKey, $macKey] = self::tokenKeys();
++        $iv = substr(hash_hmac('sha256', $url, $macKey, true), 0, 16);
++        $ct = openssl_encrypt($url, 'aes-256-cbc', $encKey, OPENSSL_RAW_DATA, $iv);
++        $tag = substr(hash_hmac('sha256', $iv.$ct, $macKey, true), 0, 16);
++
++        return 'x'.rtrim(strtr(base64_encode($iv.$ct.$tag), '+/', '-_'), '=');
++    }
++
++    public static function openToken(string $token): ?string
++    {
++        if (! str_starts_with($token, 'x')) {
++            return null;
++        }
++        $raw = base64_decode(strtr(substr($token, 1), '-_', '+/'), true);
++        if ($raw === false || strlen($raw) < 48) {
++            return null;
++        }
++        [$encKey, $macKey] = self::tokenKeys();
++        $iv = substr($raw, 0, 16);
++        $ct = substr($raw, 16, -16);
++        $tag = substr($raw, -16);
++        if (! hash_equals(substr(hash_hmac('sha256', $iv.$ct, $macKey, true), 0, 16), $tag)) {
++            return null;
++        }
++        $url = openssl_decrypt($ct, 'aes-256-cbc', $encKey, OPENSSL_RAW_DATA, $iv);
++
++        return $url === false ? null : $url;
++    }
++
++    private static function tokenKeys(): array
++    {
++        $appKey = (string) config('app.key');
++
++        return [hash_hmac('sha256', 'logo-proxy-enc', $appKey, true), hash_hmac('sha256', 'logo-proxy-mac', $appKey, true)];
++    }
++
+     /**
+      * Generate a proxy URL for a given logo URL.
+      *
+@@ -95,7 +145,7 @@ public static function generateProxyUrl(
+         if (empty($originalUrl) || ! filter_var($originalUrl, FILTER_VALIDATE_URL)) {
+             $url = LogoCacheService::getPlaceholderUrl('logo');
+         } else {
+-            $encodedUrl = rtrim(strtr(base64_encode($originalUrl), '+/', '-_'), '=');
++            $encodedUrl = self::sealToken($originalUrl);
+             $filename = LogoCacheService::buildProxyFilename($originalUrl);
+             // Use override URL only if enabled, not internal request, AND logos are included in override
+             $url = $proxyUrlOverride && ! $internal && $includeLogosInOverride
+diff --git a/app/Http/Controllers/PlaylistGenerateController.php b/app/Http/Controllers/PlaylistGenerateController.php
+index d8e67982..d77c2abe 100644
+--- a/app/Http/Controllers/PlaylistGenerateController.php
++++ b/app/Http/Controllers/PlaylistGenerateController.php
+@@ -663,8 +663,17 @@ private function resolveOutputAuth($playlist, mixed $username, mixed $password):
+             $usableAuths = $playlist->isExpired() ? collect() : $auths;
+         }
+ 
+-        $matchedAuth = $usableAuths->first(fn ($auth) => $username === $auth->username && $password === $auth->password);
++        // PlaylistAuth passwords are hashed: verify, then hand back the password the
++        // client itself supplied (it is embedded in the generated stream URLs).
++        $authIds = is_string($username) && is_string($password) ? PlaylistAuth::idsForCredentials($username, $password) : [];
++        $matchedAuth = $usableAuths->first(fn ($auth) => $auth instanceof PlaylistAuth
++            ? in_array($auth->id, $authIds, true)
++            : ($username === $auth->username && $password === $auth->password));
+         if ($matchedAuth) {
++            if ($matchedAuth instanceof PlaylistAuth) {
++                $matchedAuth = (object) ['username' => $matchedAuth->username, 'password' => $password, 'id' => $matchedAuth->id];
++            }
++
+             return [true, $matchedAuth];
+         }
+ 
+diff --git a/app/Http/Controllers/WatchProgressController.php b/app/Http/Controllers/WatchProgressController.php
+index 787c6b24..f5a32a7c 100644
+--- a/app/Http/Controllers/WatchProgressController.php
++++ b/app/Http/Controllers/WatchProgressController.php
+@@ -310,7 +310,7 @@ private function resolveViewerForPlaylist(Playlist|CustomPlaylist|MergedPlaylist
+ 
+         if ($username && $password) {
+             $playlistAuth = PlaylistAuth::where('username', $username)
+-                ->where('password', $password)
++                ->whereKey(PlaylistAuth::idsForCredentials($username, $password))
+                 ->first();
+ 
+             if ($playlistAuth) {
+diff --git a/app/Http/Controllers/XtreamApiController.php b/app/Http/Controllers/XtreamApiController.php
+index 6331ba08..3c92016f 100644
+--- a/app/Http/Controllers/XtreamApiController.php
++++ b/app/Http/Controllers/XtreamApiController.php
+@@ -471,6 +471,14 @@ public function handleAs(Request $request, $playlist, string $authMethod, string
+                 }
+                 $activeConnections = M3uProxyService::getPlaylistActiveStreamsCount($playlist);
+             }
++            // active_cons is the caller's own viewer sessions, never the playlist-wide stream count.
++            if (\App\Services\PlaybackSessionService::enabled()) {
++                $activeConnections = app(\App\Services\PlaybackSessionService::class)->activeCount(
++                    $playlistAuth
++                        ? \App\Services\PlaybackSessionService::ownerKeyForAuth($playlistAuth->id)
++                        : 'playlist:'.$playlist->uuid
++                );
++            }
+ 
+             $expDate = PlaylistFacade::resolveXtreamExpDate(
+                 $playlist,
+@@ -3309,7 +3317,7 @@ private function resolvePlaylistAuth(string $authMethod, string $username, strin
+         }
+ 
+         return PlaylistAuth::where('username', $username)
+-            ->where('password', $password)
++            ->whereKey(PlaylistAuth::idsForCredentials($username, $password))
+             ->where('enabled', true)
+             ->where(function ($query) {
+                 $query->whereNull('expires_at')
+diff --git a/app/Http/Controllers/XtreamStreamController.php b/app/Http/Controllers/XtreamStreamController.php
+index 240b7ad3..cc4243a9 100644
+--- a/app/Http/Controllers/XtreamStreamController.php
++++ b/app/Http/Controllers/XtreamStreamController.php
+@@ -18,6 +18,7 @@
+ use App\Services\MediaSourcePreferenceService;
+ use App\Services\PlaylistCredentialResolver;
+ use App\Services\PlaylistService;
++use App\Services\PlaybackSessionService;
+ use App\Services\PlaylistUrlService;
+ use App\Services\ProfileService;
+ use App\Services\ProviderProfileRedirectService;
+@@ -74,6 +75,21 @@ private function applyClientStreamProfile(Request $request, $playlist, ?Playlist
+         $request->attributes->set('client_stream_profile', $profileId);
+     }
+ 
++    /**
++     * Record who is playing, for the proxy session and per-account limits. Clears any
++     * client-supplied username / playlist_auth_id so nothing downstream can read them.
++     */
++    private function setPlaybackIdentity(Request $request, ?PlaylistAuth $playlistAuth, $playlist, string $username): void
++    {
++        $request->query->remove('username');
++        $request->query->remove('playlist_auth_id');
++        $request->request->remove('username');
++        $request->request->remove('playlist_auth_id');
++        $request->attributes->set('playback_username', $username);
++        $request->attributes->set('playlist_auth_id', $playlistAuth instanceof PlaylistAuth ? $playlistAuth->id : null);
++        PlaybackSessionService::setOwner($request, $playlistAuth instanceof PlaylistAuth ? $playlistAuth : null, $playlist, $username);
++    }
++
+     /**
+      * Authenticates a playlist using either PlaylistAuth credentials or the owner's default
+      * login (username = playlist owner's name, password = playlist UUID or custom password).
+@@ -89,7 +105,7 @@ private function findAuthenticatedPlaylistAndStreamModel(string $username, strin
+ 
+         // Method 1: Try to authenticate using PlaylistAuth credentials
+         $playlistAuth = PlaylistAuth::where('username', $username)
+-            ->where('password', $password)
++            ->whereKey(PlaylistAuth::idsForCredentials($username, $password))
+             ->where('enabled', true)
+             ->first();
+ 
+@@ -286,10 +302,9 @@ public function handleLive(Request $request, string $username, string $password,
+             if ($needsProxy) {
+                 // Timeshift handled in proxy controller (if needed)
+                 // Add username and PlaylistAuth ID to request for proxy traceability and per-auth enforcement
+-                $request->merge(['username' => $username]);
+-                if ($playlistAuth instanceof PlaylistAuth) {
+-                    $request->merge(['playlist_auth_id' => $playlistAuth->id]);
+-                }
++                // Identity for proxy accounting is kept in server-side request attributes;
++                // request input (query string) is never trusted for it.
++                $this->setPlaybackIdentity($request, $playlistAuth, $playlist, $username);
+                 $this->applyClientStreamProfile($request, $playlist, $playlistAuth);
+ 
+                 // player=true signals an in-app player request — route to channelPlayer
+@@ -355,10 +370,9 @@ public function handleVod(Request $request, string $username, string $password,
+ 
+             if ($needsProxy) {
+                 // Add username and PlaylistAuth ID to request for proxy traceability and per-auth enforcement
+-                $request->merge(['username' => $username]);
+-                if ($playlistAuth instanceof PlaylistAuth) {
+-                    $request->merge(['playlist_auth_id' => $playlistAuth->id]);
+-                }
++                // Identity for proxy accounting is kept in server-side request attributes;
++                // request input (query string) is never trusted for it.
++                $this->setPlaybackIdentity($request, $playlistAuth, $playlist, $username);
+                 $this->applyClientStreamProfile($request, $playlist, $playlistAuth);
+ 
+                 // player=true signals an in-app player request — apply in-app transcoding profile
+@@ -422,10 +436,9 @@ public function handleSeries(Request $request, string $username, string $passwor
+ 
+             if (($playlist->enable_proxy || $request->input('proxy') === 'true') && $playlist->user->canUseProxy()) {
+                 // Add username and PlaylistAuth ID to request for proxy traceability and per-auth enforcement
+-                $request->merge(['username' => $username]);
+-                if ($playlistAuth instanceof PlaylistAuth) {
+-                    $request->merge(['playlist_auth_id' => $playlistAuth->id]);
+-                }
++                // Identity for proxy accounting is kept in server-side request attributes;
++                // request input (query string) is never trusted for it.
++                $this->setPlaybackIdentity($request, $playlistAuth, $playlist, $username);
+                 $this->applyClientStreamProfile($request, $playlist, $playlistAuth);
+ 
+                 // player=true signals an in-app player request — apply in-app transcoding profile
+@@ -544,12 +557,9 @@ public function handleTimeshift(Request $request, string $username, string $pass
+         $mergeData = [
+             'timeshift_duration' => $duration,
+             'timeshift_date' => $date,
+-            'username' => $username,
+         ];
+-        if ($playlistAuth instanceof PlaylistAuth) {
+-            $mergeData['playlist_auth_id'] = $playlistAuth->id;
+-        }
+         $request->merge($mergeData);
++        $this->setPlaybackIdentity($request, $playlistAuth, $playlist, $username);
+ 
+         if (($playlist->enable_proxy || $request->input('proxy') === 'true') && $playlist->user->canUseProxy()) {
+             $this->applyClientStreamProfile($request, $playlist, $playlistAuth);
+diff --git a/app/Http/Middleware/EnsurePasswordChanged.php b/app/Http/Middleware/EnsurePasswordChanged.php
+new file mode 100644
+index 00000000..7b534d01
+--- /dev/null
++++ b/app/Http/Middleware/EnsurePasswordChanged.php
+@@ -0,0 +1,65 @@
++<?php
++
++namespace App\Http\Middleware;
++
++use Closure;
++use Illuminate\Http\Request;
++use Symfony\Component\HttpFoundation\Response;
++
++/**
++ * Server-side enforcement of users.must_change_password.
++ *
++ * The upstream "force password change" is a client-side modal only: every panel
++ * page, resource and Livewire action still works for a user who never changes the
++ * default password (verified: /playlist-auths and /users returned 200 behind it).
++ * While the flag is set this middleware allows only:
++ *   - the profile page (where the password can be changed) and logout,
++ *   - Livewire updates whose components are all the password-change modal, the
++ *     profile form or notifications.
++ * Everything else is redirected to the profile page (GET) or refused with 403.
++ */
++class EnsurePasswordChanged
++{
++    private const ALLOWED_COMPONENTS = '/(force-password-change|edit-profile|notifications)/i';
++
++    public function handle(Request $request, Closure $next): Response
++    {
++        $user = $request->user();
++        if (! $user || ! $user->must_change_password || config('auth.auto_login')) {
++            return $next($request);
++        }
++
++        $current = request();
++        if ($current->hasHeader('X-Livewire')) {
++            $components = $current->input('components', []);
++            if (! is_array($components) || $components === []) {
++                return $this->deny($current);
++            }
++            foreach ($components as $component) {
++                $snapshot = json_decode((string) ($component['snapshot'] ?? ''), true);
++                $name = (string) ($snapshot['memo']['name'] ?? '');
++                if ($name === '' || ! preg_match(self::ALLOWED_COMPONENTS, $name)) {
++                    return $this->deny($current);
++                }
++            }
++
++            return $next($request);
++        }
++
++        $route = $request->route()?->getName() ?? '';
++        if (str_ends_with($route, '.auth.profile') || str_ends_with($route, '.auth.logout') || $route === 'logout') {
++            return $next($request);
++        }
++
++        return $this->deny($request);
++    }
++
++    private function deny(Request $request): Response
++    {
++        if ($request->isMethod('GET') && ! $request->expectsJson() && ! $request->hasHeader('X-Livewire')) {
++            return redirect()->route('filament.admin.auth.profile');
++        }
++
++        return response()->json(['message' => 'Password change required.'], 403);
++    }
++}
+diff --git a/app/Models/CustomPlaylist.php b/app/Models/CustomPlaylist.php
+index ebdd1d3e..36b27d97 100644
+--- a/app/Models/CustomPlaylist.php
++++ b/app/Models/CustomPlaylist.php
+@@ -34,6 +34,16 @@ class CustomPlaylist extends Model
+      *
+      * @var array
+      */
++    /**
++     * Proxied playback implies proxied artwork: with enable_proxy on, posters, logos
++     * and covers must not reveal the provider's hosts either (config
++     * proxy.stream_proxy_hides_artwork, default true).
++     */
++    public function getEnableLogoProxyAttribute($value): bool
++    {
++        return (bool) $value || (config('proxy.stream_proxy_hides_artwork', true) && (bool) ($this->attributes['enable_proxy'] ?? false));
++    }
++
+     protected $casts = [
+         'id' => 'integer',
+         'user_id' => 'integer',
+diff --git a/app/Models/MergedPlaylist.php b/app/Models/MergedPlaylist.php
+index d2f8aa3b..a0fa0a83 100644
+--- a/app/Models/MergedPlaylist.php
++++ b/app/Models/MergedPlaylist.php
+@@ -29,6 +29,16 @@ class MergedPlaylist extends Model
+      *
+      * @var array
+      */
++    /**
++     * Proxied playback implies proxied artwork: with enable_proxy on, posters, logos
++     * and covers must not reveal the provider's hosts either (config
++     * proxy.stream_proxy_hides_artwork, default true).
++     */
++    public function getEnableLogoProxyAttribute($value): bool
++    {
++        return (bool) $value || (config('proxy.stream_proxy_hides_artwork', true) && (bool) ($this->attributes['enable_proxy'] ?? false));
++    }
++
+     protected $casts = [
+         'id' => 'integer',
+         'user_id' => 'integer',
+diff --git a/app/Models/Playlist.php b/app/Models/Playlist.php
+index 30f8777b..41f631e6 100644
+--- a/app/Models/Playlist.php
++++ b/app/Models/Playlist.php
+@@ -40,6 +40,16 @@ class Playlist extends Model
+      *
+      * @var array
+      */
++    /**
++     * Proxied playback implies proxied artwork: with enable_proxy on, posters, logos
++     * and covers must not reveal the provider's hosts either (config
++     * proxy.stream_proxy_hides_artwork, default true).
++     */
++    public function getEnableLogoProxyAttribute($value): bool
++    {
++        return (bool) $value || (config('proxy.stream_proxy_hides_artwork', true) && (bool) ($this->attributes['enable_proxy'] ?? false));
++    }
++
+     protected $casts = [
+         'id' => 'integer',
+         'channels' => 'integer',
+@@ -54,7 +64,7 @@ class Playlist extends Model
+         'output_tvg_type' => 'boolean',
+         'import_prefs' => 'array',
+         'groups' => 'array',
+-        'xtream_config' => 'array',
++        'xtream_config' => \App\Casts\EncryptedXtreamConfig::class,
+         'xtream_fallback_urls' => 'array',
+         'xtream_status' => 'array',
+         'short_urls' => 'array',
+diff --git a/app/Models/PlaylistAlias.php b/app/Models/PlaylistAlias.php
+index eb47ac6d..da7fa49d 100644
+--- a/app/Models/PlaylistAlias.php
++++ b/app/Models/PlaylistAlias.php
+@@ -55,8 +55,18 @@ class PlaylistAlias extends Model
+         'series' => 'selected_categories',
+     ];
+ 
++    /**
++     * Proxied playback implies proxied artwork: with enable_proxy on, posters, logos
++     * and covers must not reveal the provider's hosts either (config
++     * proxy.stream_proxy_hides_artwork, default true).
++     */
++    public function getEnableLogoProxyAttribute($value): bool
++    {
++        return (bool) $value || (config('proxy.stream_proxy_hides_artwork', true) && (bool) ($this->attributes['enable_proxy'] ?? false));
++    }
++
+     protected $casts = [
+-        'xtream_config' => 'array',
++        'xtream_config' => \App\Casts\EncryptedXtreamConfig::class,
+         'inherit_dns_failover' => 'boolean',
+         'group_filter' => 'array',
+         'proxy_options' => 'array',
+diff --git a/app/Models/PlaylistAuth.php b/app/Models/PlaylistAuth.php
+index cd4ec4da..a5387332 100644
+--- a/app/Models/PlaylistAuth.php
++++ b/app/Models/PlaylistAuth.php
+@@ -4,6 +4,7 @@
+ 
+ use App\Enums\DvrRecordingStatus;
+ use App\Pivots\PlaylistAuthPivot;
++use App\Services\PlaybackSessionService;
+ use App\Services\TvClientConfigService;
+ use Illuminate\Database\Eloquent\Builder;
+ use Illuminate\Database\Eloquent\Factories\HasFactory;
+@@ -31,6 +32,13 @@ protected static function booted(): void
+             if ($playlistAuth->wasChanged('tv_client_profile_id')) {
+                 app(TvClientConfigService::class)->notifyPlaylistAuthChanged($playlistAuth);
+             }
++            $playlistAuth->syncPlaybackSessions();
++        });
++
++        static::deleted(function (PlaylistAuth $playlistAuth): void {
++            if (PlaybackSessionService::enabled()) {
++                app(PlaybackSessionService::class)->revokeOwner(PlaybackSessionService::ownerKeyForAuth($playlistAuth->id), 'deleted');
++            }
+         });
+     }
+ 
+@@ -56,8 +64,56 @@ protected static function booted(): void
+         'proxy_enabled' => 'boolean',
+         'proxy_stream_profile_ids' => 'array',
+         'tv_client_profile_id' => 'integer',
++        // Viewer passwords are stored as one-way hashes (see idsForCredentials()).
++        'password' => 'hashed',
+     ];
+ 
++    protected $hidden = ['password'];
++
++    /** Shown in generated share URLs, since the real password is no longer stored. */
++    public const PASSWORD_PLACEHOLDER = 'YOUR_PASSWORD';
++
++    /**
++     * IDs of the PlaylistAuth rows whose credentials match. Usernames are unique, so
++     * this is at most one row. A successful bcrypt check is cached briefly under a
++     * key derived from the username, the password AND the stored hash, so a changed
++     * password can never be served from cache, and the cache holds no password.
++     *
++     * @return array<int>
++     */
++    public static function idsForCredentials(?string $username, ?string $password): array
++    {
++        if ($username === null || $username === '' || $password === null || $password === '') {
++            return [];
++        }
++        $ids = [];
++        foreach (static::query()->where('username', $username)->get(['id', 'password']) as $row) {
++            $stored = (string) $row->getRawOriginal('password');
++            if ($stored === '' || ! \Illuminate\Support\Facades\Hash::isHashed($stored)) {
++                continue; // never compare against plaintext
++            }
++            $key = 'pa_cred:'.hash_hmac('sha256', $username."\0".$password."\0".$stored, (string) config('app.key'));
++            if (\Illuminate\Support\Facades\Cache::get($key) === true
++                || (\Illuminate\Support\Facades\Hash::check($password, $stored) && \Illuminate\Support\Facades\Cache::put($key, true, 600))) {
++                $ids[] = $row->id;
++            }
++        }
++
++        return $ids ?: [0];
++    }
++
++    /**
++     * Password to print in share URLs: the stored value is a hash, so a placeholder.
++     */
++    public static function shareablePassword($authObject): string
++    {
++        if ($authObject instanceof self) {
++            return self::PASSWORD_PLACEHOLDER;
++        }
++
++        return (string) ($authObject->password ?? '');
++    }
++
+     public function user(): BelongsTo
+     {
+         return $this->belongsTo(User::class);
+@@ -166,6 +222,29 @@ public function allowsProxyStreamProfile(int $profileId): bool
+         };
+     }
+ 
++    /**
++     * Push account changes to live playback sessions: a changed credential, a
++     * disabled or expired account revokes every session (running streams stop
++     * within one proxy heartbeat); a new expiry or limit applies to them in place.
++     */
++    public function syncPlaybackSessions(): void
++    {
++        if (! PlaybackSessionService::enabled() || $this->wasRecentlyCreated) {
++            return;
++        }
++        $service = app(PlaybackSessionService::class);
++        $owner = PlaybackSessionService::ownerKeyForAuth($this->id);
++
++        if ($this->wasChanged(['password', 'username']) || ($this->wasChanged('enabled') && ! $this->enabled) || ($this->wasChanged('expires_at') && $this->isExpired())) {
++            $service->revokeOwner($owner, $this->wasChanged(['password', 'username']) ? 'credentials_changed' : 'account_disabled');
++
++            return;
++        }
++        if ($this->wasChanged(['expires_at', 'max_connections'])) {
++            $service->updateOwner($owner, $this->expires_at?->getTimestamp() ?? 0, (int) ($this->max_connections ?? 0));
++        }
++    }
++
+     /**
+      * Determine whether this auth credential is expired.
+      */
+diff --git a/app/Providers/Filament/AdminPanelProvider.php b/app/Providers/Filament/AdminPanelProvider.php
+index 42ae9ea1..1a16fdcf 100644
+--- a/app/Providers/Filament/AdminPanelProvider.php
++++ b/app/Providers/Filament/AdminPanelProvider.php
+@@ -213,6 +213,10 @@ public function panel(Panel $panel): Panel
+             ->authMiddleware([
+                 Authenticate::class,
+             ])
++            // Persistent so Livewire component updates are checked as well.
++            ->authMiddleware([
++                \App\Http\Middleware\EnsurePasswordChanged::class,
++            ], isPersistent: true)
+             ->viteTheme('resources/css/app.css')
+             ->unsavedChangesAlerts()
+             ->spa()
+diff --git a/app/Services/M3uProxyService.php b/app/Services/M3uProxyService.php
+index db8df801..422160b9 100644
+--- a/app/Services/M3uProxyService.php
++++ b/app/Services/M3uProxyService.php
+@@ -1038,6 +1038,13 @@ private function applyAliasProviderUrl(string $url, $playlist, Channel|Episode $
+      */
+     private function checkAndEnforceAuthStreamLimit(int $playlistAuthId, ?int $excludeChannelId = null): bool
+     {
++        // With playback sessions the per-account limit is enforced atomically by the
++        // proxy when the viewer's session is reserved (before this point), per viewer
++        // session rather than per upstream stream, and stop-oldest revokes one session
++        // instead of stopping a shared stream for every viewer on it.
++        if (PlaybackSessionService::enabled()) {
++            return true;
++        }
+         $auth = PlaylistAuth::find($playlistAuthId);
+ 
+         if (! $auth?->max_connections) {
+@@ -1331,7 +1338,7 @@ public function getChannelUrl($playlist, $channel, ?Request $request = null, ?St
+ 
+                 // VOD channels: force /stream/ endpoint (see comment in direct stream creation path)
+                 if (($channel->is_vod ?? false) && ($format === 'hls' || $format === 'm3u8')) {
+-                    $format = 'raw';
++                    $format = 'hls'; // HLS VOD must go through the playlist rewriter (/hls/), not the raw byte proxy
+                 }
+ 
+                 return $this->buildProxyUrl($existingStreamId, $format, $username);
+@@ -1781,7 +1788,7 @@ public function getChannelUrl($playlist, $channel, ?Request $request = null, ?St
+             // endpoint. Xtream VOD source URLs may end in .m3u8 but createStream() proxies raw
+             // bytes, not an HLS manifest. Live channels genuinely use HLS so their format is kept.
+             if (($actualChannel->is_vod ?? false) && ($format === 'hls' || $format === 'm3u8')) {
+-                $format = 'raw';
++                $format = 'hls'; // HLS VOD must go through the playlist rewriter (/hls/), not the raw byte proxy
+             }
+ 
+             // Return the direct proxy URL using the stream ID
+@@ -2044,7 +2051,7 @@ public function getEpisodeUrl($playlist, $episode, ?StreamProfile $profile = nul
+ 
+                         $format = $this->getFormatFromUrl($url);
+                         if ($format === 'hls' || $format === 'm3u8') {
+-                            $format = 'raw';
++                            $format = 'hls'; // HLS VOD must go through the playlist rewriter (/hls/), not the raw byte proxy
+                         }
+ 
+                         return $this->buildProxyUrl($existingStreamId, $format, $username);
+@@ -2245,7 +2252,7 @@ public function getEpisodeUrl($playlist, $episode, ?StreamProfile $profile = nul
+             // avoid buildProxyUrl routing to the /hls/ endpoint.
+             $format = $this->getFormatFromUrl($url);
+             if ($format === 'hls' || $format === 'm3u8') {
+-                $format = 'raw';
++                $format = 'hls'; // HLS VOD must go through the playlist rewriter (/hls/), not the raw byte proxy
+             }
+ 
+             // Return the direct proxy URL using the stream ID
+diff --git a/app/Services/PlaybackSessionService.php b/app/Services/PlaybackSessionService.php
+new file mode 100644
+index 00000000..c7efc5ed
+--- /dev/null
++++ b/app/Services/PlaybackSessionService.php
+@@ -0,0 +1,203 @@
++<?php
++
++namespace App\Services;
++
++use App\Models\PlaylistAuth;
++use Illuminate\Http\Request;
++use Illuminate\Support\Facades\Http;
++use Illuminate\Support\Facades\Log;
++
++/**
++ * Per-viewer playback sessions issued by m3u-proxy.
++ *
++ * Every proxied playback URL handed to a viewer carries a random session token
++ * (?st=...) instead of a username. The proxy binds the token to its owner (the
++ * authenticated account), to one stream and to the requesting client, and counts
++ * sessions per account atomically, so:
++ *   - a copied URL does not play for another client or account,
++ *   - joining an already running shared stream is charged to the joining account,
++ *   - max_connections cannot be exceeded by concurrent requests,
++ *   - revoking an account or session stops its playback.
++ *
++ * The identity used here only ever comes from server-side request attributes set
++ * by the controller that authenticated the viewer, never from request input.
++ */
++class PlaybackSessionService
++{
++    public const ATTR = 'playback_owner';
++
++    public static function enabled(): bool
++    {
++        return (bool) config('proxy.playback_sessions_enabled', true);
++    }
++
++    public static function ownerKeyForAuth(int $playlistAuthId): string
++    {
++        return 'auth:'.$playlistAuthId;
++    }
++
++    /**
++     * Record the authenticated viewer on the request (server-side attribute only).
++     */
++    public static function setOwner(Request $request, ?PlaylistAuth $auth, $playlist, string $username): void
++    {
++        if ($auth instanceof PlaylistAuth) {
++            $owner = [
++                'key' => self::ownerKeyForAuth($auth->id),
++                'label' => $auth->username,
++                'max' => (int) ($auth->max_connections ?? 0),
++                'expires' => $auth->expires_at?->getTimestamp() ?? 0,
++                'stop_oldest' => (bool) $auth->stop_oldest_on_limit,
++                'auth_id' => $auth->id,
++            ];
++        } else {
++            // Owner / alias login: no per-account limit, but still a bound session.
++            $owner = [
++                'key' => 'playlist:'.($playlist->uuid ?? 'unknown'),
++                'label' => $username,
++                'max' => 0,
++                'expires' => 0,
++                'stop_oldest' => false,
++                'auth_id' => null,
++            ];
++        }
++        $request->attributes->set(self::ATTR, $owner);
++    }
++
++    public static function owner(Request $request): ?array
++    {
++        $owner = $request->attributes->get(self::ATTR);
++
++        return is_array($owner) ? $owner : null;
++    }
++
++    /**
++     * Reserve a slot for the viewer before any upstream connection is opened.
++     * Aborts with 503 when the account is at its limit.
++     */
++    public function reserve(Request $request, string $kind, float $duration = 0): ?array
++    {
++        if (! self::enabled()) {
++            return null;
++        }
++        $owner = self::owner($request);
++        if (! $owner) {
++            // Internal/admin callers without an authenticated viewer.
++            $owner = ['key' => 'internal', 'label' => 'internal', 'max' => 0, 'expires' => 0, 'stop_oldest' => false];
++        }
++
++        $response = $this->client()->post($this->base().'/playback/sessions', [
++            'owner' => $owner['key'],
++            'label' => $owner['label'],
++            'max_connections' => $owner['max'],
++            'account_expires_at' => $owner['expires'],
++            // The same address nginx forwards to the proxy as X-Real-IP ($remote_addr), so
++            // both sides fingerprint identically and a forged X-Forwarded-For cannot shift it.
++            'client_ip' => (string) $request->server('REMOTE_ADDR'),
++            'user_agent' => (string) $request->userAgent(),
++            'duration' => $duration,
++            'kind' => $kind,
++            'takeover_same_device' => true,
++            'stop_oldest' => $owner['stop_oldest'],
++        ]);
++
++        if ($response->status() === 503) {
++            abort(503, 'You have reached your maximum allowed concurrent streams.');
++        }
++        if (! $response->successful()) {
++            Log::error('Playback session could not be issued', ['status' => $response->status()]);
++            abort(503, 'Playback is temporarily unavailable.');
++        }
++
++        return $response->json();
++    }
++
++    /**
++     * Bind the reserved session to the stream in $url and return the viewer URL.
++     */
++    public function attach(?array $session, string $url): string
++    {
++        if (! $session) {
++            return $url;
++        }
++        $path = parse_url($url, PHP_URL_PATH) ?? '';
++        if (! preg_match('#/(?:stream|hls|dash)/([A-Za-z0-9_-]+)#', $path, $m)) {
++            // Not a proxy URL (e.g. a DVR or cached-file redirect): no proxy session needed.
++            $this->revoke($session['sid'], 'unused');
++
++            return $url;
++        }
++        $bound = $this->client()->post($this->base().'/playback/sessions/'.$session['sid'].'/bind', [
++            'stream_id' => $m[1],
++        ]);
++        if (! $bound->successful()) {
++            $this->revoke($session['sid'], 'bind_failed');
++            abort(503, 'Playback is temporarily unavailable.');
++        }
++
++        // Drop any identity parameters and append only the opaque token.
++        $parts = parse_url($url);
++        parse_str($parts['query'] ?? '', $query);
++        unset($query['username'], $query['user'], $query['u'], $query['client_id'], $query['st']);
++        $query['st'] = $session['token'];
++        $base = strtok($url, '?');
++
++        return $base.'?'.http_build_query($query);
++    }
++
++    public function revoke(string $sid, string $reason = 'revoked'): void
++    {
++        try {
++            $this->client()->delete($this->base().'/playback/sessions/'.rawurlencode($sid).'?reason='.rawurlencode($reason));
++        } catch (\Throwable $e) {
++            Log::warning('Playback session revoke failed', ['error' => $e->getMessage()]);
++        }
++    }
++
++    public function revokeOwner(string $ownerKey, string $reason = 'account'): void
++    {
++        try {
++            $this->client()->post($this->base().'/playback/owners/'.rawurlencode($ownerKey).'/revoke?reason='.rawurlencode($reason));
++        } catch (\Throwable $e) {
++            Log::warning('Playback owner revoke failed', ['error' => $e->getMessage()]);
++        }
++    }
++
++    public function updateOwner(string $ownerKey, ?int $expiresAt, ?int $maxConnections): void
++    {
++        try {
++            $this->client()->post($this->base().'/playback/owners/'.rawurlencode($ownerKey).'/update', array_filter([
++                'account_expires_at' => $expiresAt,
++                'max_connections' => $maxConnections,
++            ], fn ($v) => $v !== null));
++        } catch (\Throwable $e) {
++            Log::warning('Playback owner update failed', ['error' => $e->getMessage()]);
++        }
++    }
++
++    /**
++     * Number of viewer sessions currently holding a slot for this account.
++     */
++    public function activeCount(string $ownerKey): int
++    {
++        try {
++            $response = $this->client()->get($this->base().'/playback/owners/'.rawurlencode($ownerKey));
++
++            return $response->successful() ? (int) $response->json('active', 0) : 0;
++        } catch (\Throwable) {
++            return 0;
++        }
++    }
++
++    private function base(): string
++    {
++        return rtrim(app(M3uProxyService::class)->getApiBaseUrl(), '/');
++    }
++
++    private function client()
++    {
++        return Http::timeout(5)->acceptJson()->withHeaders([
++            'X-API-Token' => (string) app(M3uProxyService::class)->getApiToken(),
++        ]);
++    }
++}
+diff --git a/app/Services/PlaylistCredentialResolver.php b/app/Services/PlaylistCredentialResolver.php
+index 79ff8ded..412d9462 100644
+--- a/app/Services/PlaylistCredentialResolver.php
++++ b/app/Services/PlaylistCredentialResolver.php
+@@ -70,7 +70,7 @@ public function resolve(string $username, string $password): ?Model
+     public function resolveAuth(string $username, string $password): ?PlaylistAuth
+     {
+         $playlistAuth = PlaylistAuth::where('username', $username)
+-            ->where('password', $password)
++            ->whereKey(PlaylistAuth::idsForCredentials($username, $password))
+             ->where('enabled', true)
+             ->first();
+ 
+diff --git a/app/Services/PlaylistService.php b/app/Services/PlaylistService.php
+index eae3b5f6..b440e0cc 100644
+--- a/app/Services/PlaylistService.php
++++ b/app/Services/PlaylistService.php
+@@ -130,7 +130,7 @@ public static function getUrls($playlist)
+         $playlistAuth = self::getOutputCredentials($playlist);
+         $auth = null;
+         if ($playlistAuth) {
+-            $auth = '?username='.urlencode($playlistAuth->username).'&password='.urlencode($playlistAuth->password);
++            $auth = '?username='.urlencode($playlistAuth->username).'&password='.urlencode(PlaylistAuth::shareablePassword($playlistAuth));
+         }
+ 
+         // Get the base URLs
+@@ -138,7 +138,7 @@ public static function getUrls($playlist)
+         // other endpoints (M3U/EPG) to retain backwards compatibility.
+         $hdhrAuthPath = '';
+         if ($playlistAuth) {
+-            $hdhrAuthPath = '/'.rawurlencode($playlistAuth->username).'/'.rawurlencode($playlistAuth->password);
++            $hdhrAuthPath = '/'.rawurlencode($playlistAuth->username).'/'.rawurlencode(PlaylistAuth::shareablePassword($playlistAuth));
+         }
+ 
+         if ($playlist->short_urls_enabled) {
+@@ -168,7 +168,7 @@ public static function getUrls($playlist)
+                 $hdhrUrl = PlaylistUrlService::credentialRoute('playlist.hdhr.overview.auth', [
+                     'uuid' => $playlist->uuid,
+                     'username' => $playlistAuth->username,
+-                    'password' => $playlistAuth->password,
++                    'password' => PlaylistAuth::shareablePassword($playlistAuth),
+                 ]);
+             } else {
+                 $hdhrUrl = route('playlist.hdhr.overview', ['uuid' => $playlist->uuid]);
+@@ -239,7 +239,7 @@ public static function getXtreamInfo($playlist)
+         if ($playlist instanceof PlaylistAlias && $playlist->authObject) {
+             $auth = [
+                 'username' => $playlist->authObject->username,
+-                'password' => $playlist->authObject->password,
++                'password' => PlaylistAuth::shareablePassword($playlist->authObject),
+                 'mode' => null,
+             ];
+         }
+@@ -293,7 +293,7 @@ public function getMediaFlowProxyUrls($playlist)
+         $playlistAuth = self::getOutputCredentials($playlist);
+         $auth = '';
+         if ($playlistAuth) {
+-            $auth = '?username='.urlencode($playlistAuth->username).'&password='.urlencode($playlistAuth->password);
++            $auth = '?username='.urlencode($playlistAuth->username).'&password='.urlencode(PlaylistAuth::shareablePassword($playlistAuth));
+         }
+ 
+         $settings = $this->getMediaFlowSettings();
+@@ -344,7 +344,7 @@ public function getMediaFlowProxyUrls($playlist)
+                 $xtream['auths'][] = [
+                     'name' => $auth->name,
+                     'username' => base64_encode("{$appUrl}:{$auth->username}:{$mfApiPassword}"),
+-                    'password' => $auth->password,
++                    'password' => PlaylistAuth::shareablePassword($auth),
+                 ];
+             }
+         }
+@@ -544,7 +544,7 @@ public function authenticate($username, $password): array|bool
+ 
+         // Method 1: Try to authenticate using PlaylistAuth credentials
+         $playlistAuth = PlaylistAuth::where('username', $username)
+-            ->where('password', $password)
++            ->whereKey(PlaylistAuth::idsForCredentials($username, $password))
+             ->where('enabled', true)
+             ->first();
+ 
+@@ -662,7 +662,7 @@ public function resolveXtreamExpDate($authRecord, string $authMethod, ?string $u
+         // PlaylistAuth login: authRecord is the assigned playlist model, so resolve by creds
+         if ($authMethod === 'playlist_auth' && $username && $password) {
+             $playlistAuth = PlaylistAuth::where('username', $username)
+-                ->where('password', $password)
++                ->whereKey(PlaylistAuth::idsForCredentials($username, $password))
+                 ->where('enabled', true)
+                 ->first();
+ 
+@@ -678,7 +678,7 @@ public function resolveXtreamExpDate($authRecord, string $authMethod, ?string $u
+         // Legacy (owner_auth) optional override
+         if ($authMethod === 'owner_auth' && $username && $password) {
+             $legacyOverride = PlaylistAuth::where('username', $username)
+-                ->where('password', $password)
++                ->whereKey(PlaylistAuth::idsForCredentials($username, $password))
+                 ->where('enabled', true)
+                 ->first();
+ 
+diff --git a/app/Services/XtreamLoginAuthenticator.php b/app/Services/XtreamLoginAuthenticator.php
+index e1b51a88..03b8c002 100644
+--- a/app/Services/XtreamLoginAuthenticator.php
++++ b/app/Services/XtreamLoginAuthenticator.php
+@@ -45,7 +45,7 @@ public function authenticate(mixed $username, mixed $password): array|bool
+     public function activePlaylistAuth(string $username, string $password): ?PlaylistAuth
+     {
+         return PlaylistAuth::where('username', $username)
+-            ->where('password', $password)
++            ->whereKey(PlaylistAuth::idsForCredentials($username, $password))
+             ->where('enabled', true)
+             ->where(function ($query) {
+                 $query->whereNull('expires_at')
+diff --git a/bootstrap/app.php b/bootstrap/app.php
+index 1d782a60..08a6b446 100644
+--- a/bootstrap/app.php
++++ b/bootstrap/app.php
+@@ -23,6 +23,8 @@
+             ->use([
+                 AutoLoginMiddleware::class,
+             ])
++            // Server-side forced password change for every session-authenticated route.
++            ->appendToGroup('web', \App\Http\Middleware\EnsurePasswordChanged::class)
+             ->alias([
+                 'dispatcharr.auth' => DispatcharrAuthMiddleware::class,
+                 'dispatcharr.dvr' => DispatcharrDvrAuthMiddleware::class,
+diff --git a/config/proxy.php b/config/proxy.php
+index 72806a13..31ee06d6 100644
+--- a/config/proxy.php
++++ b/config/proxy.php
+@@ -23,7 +23,13 @@
+ 
+     'm3u_proxy_host' => env('M3U_PROXY_HOST', 'localhost'), // Host for proxy (embedded and external)
+     'm3u_proxy_port' => env('M3U_PROXY_PORT', 8085), // Port for proxy (embedded and external)
+-    'm3u_proxy_token' => env('M3U_PROXY_TOKEN'), // API token for authenticating with the proxy service
++    'm3u_proxy_token' => env('M3U_PROXY_TOKEN'),
++    // Issue an owner-bound playback session token for every proxied playback URL
++    // (requires the matching m3u-proxy with PLAYBACK_AUTH_REQUIRED=true).
++    'stream_proxy_hides_artwork' => filter_var(env('STREAM_PROXY_HIDES_ARTWORK', true), FILTER_VALIDATE_BOOLEAN),
++    // Accept the old reversible base64 /logo-proxy/<url> form (an open URL fetcher).
++    'logo_proxy_allow_legacy_urls' => filter_var(env('LOGO_PROXY_ALLOW_LEGACY_URLS', false), FILTER_VALIDATE_BOOLEAN),
++    'playback_sessions_enabled' => filter_var(env('PLAYBACK_SESSIONS_ENABLED', true), FILTER_VALIDATE_BOOLEAN), // API token for authenticating with the proxy service
+     'normalize_live_output' => filter_var(env('M3U_PROXY_NORMALIZE_LIVE_OUTPUT', false), FILTER_VALIDATE_BOOLEAN),
+     'm3u_proxy_public_url' => env('M3U_PROXY_PUBLIC_URL'), // Public URL for the proxy (auto-set in start-container)
+     'm3u_resolver_url' => env('M3U_PROXY_FAILOVER_RESOLVER_URL', null), // Base URL for the editor that the proxy can use to resolve URLs if needed (for smart failover with capacity checks)
+diff --git a/database/migrations/2024_12_17_203030_create_admin_user.php b/database/migrations/2024_12_17_203030_create_admin_user.php
+index 279df6ee..d2edb144 100755
+--- a/database/migrations/2024_12_17_203030_create_admin_user.php
++++ b/database/migrations/2024_12_17_203030_create_admin_user.php
+@@ -15,11 +15,29 @@ public function up(): void
+             User::query()->create([
+                 'name' => 'admin',
+                 'email' => 'admin@test.com',
+-                'password' => bcrypt('admin'),
++                // No shared default password: ADMIN_INITIAL_PASSWORD (>= 12 chars) or a
++                // random one written to storage/app/private/initial-admin-password (0600).
++                // It must be changed at first login (users.must_change_password, set by
++                // the 2026_12_13 security migration, enforced by EnsurePasswordChanged).
++                'password' => bcrypt(self::initialPassword()),
+             ]);
+         }
+     }
+ 
++    private static function initialPassword(): string
++    {
++        $password = (string) env('ADMIN_INITIAL_PASSWORD', '');
++        if (strlen($password) < 12) {
++            $password = \Illuminate\Support\Str::password(24, symbols: false);
++            $path = storage_path('app/private/initial-admin-password');
++            @mkdir(dirname($path), 0700, true);
++            file_put_contents($path, $password.PHP_EOL);
++            @chmod($path, 0600);
++        }
++
++        return $password;
++    }
++
+     /**
+      * Reverse the migrations.
+      */
+diff --git a/database/migrations/2026_12_13_100000_security_hardening.php b/database/migrations/2026_12_13_100000_security_hardening.php
+new file mode 100644
+index 00000000..db949330
+--- /dev/null
++++ b/database/migrations/2026_12_13_100000_security_hardening.php
+@@ -0,0 +1,76 @@
++<?php
++
++use App\Casts\EncryptedXtreamConfig;
++use App\Models\User;
++use Illuminate\Database\Migrations\Migration;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Hash;
++use Illuminate\Support\Facades\Log;
++use Illuminate\Support\Str;
++
++/**
++ * Security hardening for existing installs (idempotent):
++ *  1. The default admin/admin login is rotated to a random password (written to
++ *     storage/app/private/initial-admin-password, mode 0600, or taken from
++ *     ADMIN_INITIAL_PASSWORD) and must be changed at next login (enforced server-side).
++ *  2. Viewer (PlaylistAuth) passwords stored in plaintext are replaced by hashes.
++ *  3. Provider credentials in playlists/playlist_aliases.xtream_config are encrypted.
++ */
++return new class extends Migration
++{
++    public function up(): void
++    {
++        $initialFile = storage_path('app/private/initial-admin-password');
++        $initial = is_readable($initialFile) ? trim((string) file_get_contents($initialFile)) : '';
++        foreach (User::query()->get() as $user) {
++            if ($initial !== '' && Hash::check($initial, $user->password)) {
++                // Fresh install: the generated initial password must be changed at first login.
++                DB::table('users')->where('id', $user->id)->update(['must_change_password' => true]);
++            } elseif (Hash::check('admin', $user->password)) {
++                $password = self::initialAdminPassword();
++                DB::table('users')->where('id', $user->id)->update([
++                    'password' => Hash::make($password),
++                    'must_change_password' => true,
++                ]);
++                Log::warning('Default admin password replaced; see storage/app/private/initial-admin-password');
++            }
++        }
++
++        DB::table('playlist_auths')->select(['id', 'password'])->orderBy('id')->chunkById(500, function ($rows) {
++            foreach ($rows as $row) {
++                if ($row->password !== null && $row->password !== '' && ! Hash::isHashed($row->password)) {
++                    DB::table('playlist_auths')->where('id', $row->id)->update(['password' => Hash::make($row->password)]);
++                }
++            }
++        });
++
++        foreach (['playlists', 'playlist_aliases'] as $table) {
++            DB::table($table)->whereNotNull('xtream_config')->select(['id', 'xtream_config'])->orderBy('id')
++                ->chunkById(200, function ($rows) use ($table) {
++                    foreach ($rows as $row) {
++                        $data = json_decode($row->xtream_config, true);
++                        if (is_array($data)) {
++                            $enc = EncryptedXtreamConfig::map($data, fn ($v) => EncryptedXtreamConfig::encrypt($v));
++                            DB::table($table)->where('id', $row->id)->update(['xtream_config' => json_encode($enc)]);
++                        }
++                    }
++                });
++        }
++    }
++
++    public static function initialAdminPassword(): string
++    {
++        $password = (string) env('ADMIN_INITIAL_PASSWORD', '');
++        if (strlen($password) < 12) {
++            $password = Str::password(24, symbols: false);
++            $path = storage_path('app/private/initial-admin-password');
++            @mkdir(dirname($path), 0700, true);
++            file_put_contents($path, $password.PHP_EOL);
++            @chmod($path, 0600);
++        }
++
++        return $password;
++    }
++
++    public function down(): void {}
++};
+diff --git a/docker/8.4/nginx/laravel.conf b/docker/8.4/nginx/laravel.conf
+index 3244777e..cb758d59 100644
+--- a/docker/8.4/nginx/laravel.conf
++++ b/docker/8.4/nginx/laravel.conf
+@@ -81,6 +81,10 @@ server {
+         add_header 'Access-Control-Allow-Methods' 'GET, HEAD, OPTIONS' always;
+ 
+         # Timeouts for streaming
++        # send_timeout: how long nginx waits for a paused player to read more data.
++        # The 60 s default cut every pause longer than a minute; keep it in line with
++        # m3u-proxy's PAUSED_CLIENT_TIMEOUT (the viewer stays charged while paused).
++        send_timeout 1800s;
+         proxy_read_timeout 3600s;
+         proxy_connect_timeout 75s;
+         proxy_send_timeout 3600s;
+diff --git a/docker/8.4/nginx/xtream.conf b/docker/8.4/nginx/xtream.conf
+index 862c5e6d..c15f6942 100644
+--- a/docker/8.4/nginx/xtream.conf
++++ b/docker/8.4/nginx/xtream.conf
+@@ -350,6 +350,8 @@ server {
+     ### M3U-PROXY DEFAULT MPEG-TS STREAMS ###
+     # /m3u-proxy/stream/<hash>
+     location ~ "^/m3u-proxy/stream/[A-Za-z0-9 -]+$" {
++      send_timeout 1800s; # paused players (see laravel.conf)
++      proxy_read_timeout 3600s;
+       proxy_pass http://127.0.0.1:${APP_PORT};
+       proxy_set_header Host $http_host;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+@@ -363,6 +365,8 @@ server {
+     # /m3u-proxy/hls/<hash>/playlist.m3u8
+     # /m3u-proxy/hls/<hash>/segment
+     location ~ "^/m3u-proxy/hls/[A-Za-z0-9 -]+/[playlist\.m3u8|segment]+$" {
++      send_timeout 1800s; # paused players (see laravel.conf)
++      proxy_read_timeout 3600s;
+       proxy_pass http://127.0.0.1:${APP_PORT};
+       proxy_set_header Host $http_host;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+diff --git a/resources/views/livewire/xtream-api-info.blade.php b/resources/views/livewire/xtream-api-info.blade.php
+index 5a679e93..3773d133 100644
+--- a/resources/views/livewire/xtream-api-info.blade.php
++++ b/resources/views/livewire/xtream-api-info.blade.php
+@@ -118,13 +118,13 @@ class="privacy-sensitive"
+                     <div class="mb-4 flex items-center justify-start gap-2">
+                         <x-filament::input.wrapper suffix-icon="heroicon-m-lock-closed">
+                             <x-slot name="prefix">
+-                                <x-copy-to-clipboard :text="$auth->password" />
++                                <x-copy-to-clipboard :text="\App\Models\PlaylistAuth::shareablePassword($auth)" />
+                             </x-slot>
+                             <x-filament::input
+                                 class="privacy-sensitive"
+                                 type="text"
+-                                :value="$auth->password"
+-                                :placeholder="$auth->password"
++                                :value="\App\Models\PlaylistAuth::shareablePassword($auth)"
++                                :placeholder="\App\Models\PlaylistAuth::shareablePassword($auth)"
+                                 readonly
+                             />
+                         </x-filament::input.wrapper>
+@@ -132,7 +132,7 @@ class="privacy-sensitive"
+                             <x-qr-modal
+                                 :title="$this->record->name"
+                                 body="Xtream API Password"
+-                                :text="$auth->password"
++                                :text="\App\Models\PlaylistAuth::shareablePassword($auth)"
+                             />
+                         @endif
+                     </div>
+-- 
+2.43.0
+

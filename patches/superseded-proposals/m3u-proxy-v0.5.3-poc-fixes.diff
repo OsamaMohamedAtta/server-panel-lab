@@ -1,0 +1,110 @@
+diff --git a/src/api.py b/src/api.py
+index e548781..7cd8e08 100644
+--- a/src/api.py
++++ b/src/api.py
+@@ -24,6 +24,7 @@ from transcoding import get_profile_manager
+ from redis_config import get_redis_config, should_use_pooling
+ from hwaccel import hw_accel
+ from broadcast_manager import BroadcastManager, BroadcastConfig
++from url_signing import verify_playback
+ from url_signing import (
+     ROLE_DASH_FILE,
+     ROLE_HLS_SEGMENT,
+@@ -1232,6 +1233,33 @@ async def list_transcode_profiles():
+         raise HTTPException(status_code=500, detail=str(e))
+ 
+ 
++def enforce_playback_grant(request: Request, stream_id: str) -> None:
++    """Reject unsigned/expired playback URLs and per-account session overruns.
++
++    Only active when PLAYBACK_SIGNING_REQUIRED is set. A reconnect from the same
++    player (same stream, IP and User-Agent) does not count against its own limit.
++    """
++    if not settings.PLAYBACK_SIGNING_REQUIRED:
++        return
++    q = request.query_params
++    username, pexp, pmax, psig = q.get("username"), q.get("pexp"), q.get("pmax"), q.get("psig")
++    if not verify_playback(stream_id, username, pexp, pmax, psig):
++        raise HTTPException(status_code=403, detail="Invalid playback signature")
++    if int(pexp) < int(datetime.now(timezone.utc).timestamp()):
++        raise HTTPException(status_code=403, detail="Playback URL expired")
++    limit = int(pmax)
++    if limit > 0:
++        info = get_client_info(request)
++        active = sum(
++            1 for c in stream_manager.clients.values()
++            if c.username == username and c.is_connected
++            and not (c.stream_id == stream_id and c.ip_address == info["ip_address"]
++                     and c.user_agent == info["user_agent"])
++        )
++        if active >= limit:
++            raise HTTPException(status_code=429, detail="Maximum concurrent streams reached")
++
++
+ @app.get("/hls/{stream_id}/playlist.m3u8")
+ async def get_hls_playlist(
+     request: Request,
+@@ -1241,6 +1269,7 @@ async def get_hls_playlist(
+     ),
+ ):
+     """Get HLS playlist for a stream (supports both direct proxy and transcoded HLS streams)"""
++    enforce_playback_grant(request, stream_id)
+     try:
+         # Generate or reuse client ID based on request characteristics.
+         # The deterministic hash lets the same device reconnect to the same
+@@ -1808,6 +1837,7 @@ async def get_direct_stream(
+     ),
+ ):
+     """Serve direct streams (.ts, .mp4, .mkv, etc.) for IPTV"""
++    enforce_playback_grant(request, stream_id)
+     try:
+         # The stream_id is now validated by the resolve_stream_id dependency
+         stream_info = stream_manager.streams[stream_id]
+diff --git a/src/config.py b/src/config.py
+index 35370e1..ff82dba 100644
+--- a/src/config.py
++++ b/src/config.py
+@@ -153,6 +153,10 @@ class Settings(BaseSettings):
+ 
+     # API Authentication
+     API_TOKEN: Optional[str] = None
++    # When true, /stream/{id} and /hls/{id}/playlist.m3u8 only accept URLs signed by
++    # the editor (username, expiry and per-account session limit are covered by the
++    # signature), so a copied session URL cannot be replayed or shared.
++    PLAYBACK_SIGNING_REQUIRED: bool = False
+ 
+     # Strict Live TS Mode Configuration
+     # Enable strict mode for live MPEG-TS streams to improve playback stability
+diff --git a/src/url_signing.py b/src/url_signing.py
+index 9d4dd36..6769544 100644
+--- a/src/url_signing.py
++++ b/src/url_signing.py
+@@ -68,3 +68,28 @@ def verify_url(
+     # Compare bytes: compare_digest raises on non-ASCII str input.
+     expected = sign_url(url, stream_id=stream_id, role=role)
+     return hmac.compare_digest(expected.encode(), signature.encode())
++
++
++# ---------------------------------------------------------------- playback grants
++ROLE_PLAYBACK = "playback"
++
++
++def sign_playback(stream_id: str, username: str, expires: int, max_sessions: int) -> str:
++    """Signature the editor appends to a proxy playback URL it hands to a viewer."""
++    payload = json.dumps([ROLE_PLAYBACK, stream_id, username, int(expires), int(max_sessions)]).encode()
++    digest = hmac.new(_signing_key(), payload, hashlib.sha256).digest()
++    return base64.urlsafe_b64encode(digest[:16]).decode().rstrip("=")
++
++
++def verify_playback(
++    stream_id: str, username: Optional[str], expires: Optional[str],
++    max_sessions: Optional[str], signature: Optional[str],
++) -> bool:
++    if not (username and expires and max_sessions and signature):
++        return False
++    try:
++        exp, mx = int(expires), int(max_sessions)
++    except ValueError:
++        return False
++    expected = sign_playback(stream_id, username, exp, mx)
++    return hmac.compare_digest(expected.encode(), signature.encode())

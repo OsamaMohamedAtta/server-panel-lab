@@ -1,0 +1,94 @@
+From 4838836826754174c351516e1043b29943510b8d Mon Sep 17 00:00:00 2001
+From: poc <poc@localhost>
+Date: Sun, 13 Dec 2026 13:09:56 +0000
+Subject: [PATCH] PoC fix: count per-account usage by the account's own viewer
+ sessions
+
+---
+ app/Http/Controllers/XtreamApiController.php |  2 +-
+ app/Services/M3uProxyService.php             | 25 +++++++++-----------
+ 2 files changed, 12 insertions(+), 15 deletions(-)
+
+diff --git a/app/Http/Controllers/XtreamApiController.php b/app/Http/Controllers/XtreamApiController.php
+index 88a1128a..60fab77e 100644
+--- a/app/Http/Controllers/XtreamApiController.php
++++ b/app/Http/Controllers/XtreamApiController.php
+@@ -475,7 +475,7 @@ public function handleAs(Request $request, $playlist, string $authMethod, string
+             // A viewer account must only see its own connection count, not the
+             // playlist-wide total (which also leaks other customers' activity).
+             if ($playlistAuth && $playlist->enable_proxy) {
+-                $activeConnections = M3uProxyService::getActiveClientsCountByUsername($playlistAuth->username);
++                $activeConnections = M3uProxyService::getActiveClientsCountByUsername($playlistAuth->username) ?? 0;
+             }
+ 
+             $expDate = PlaylistFacade::resolveXtreamExpDate(
+diff --git a/app/Services/M3uProxyService.php b/app/Services/M3uProxyService.php
+index 86075926..2df762f2 100644
+--- a/app/Services/M3uProxyService.php
++++ b/app/Services/M3uProxyService.php
+@@ -381,12 +381,12 @@ public static function isChannelActive(Channel $channel): bool
+      * The editor appends ?username= to every proxy URL it hands out, and m3u-proxy
+      * records it on each client, so this counts sessions on pooled streams too.
+      */
+-    public static function getActiveClientsCountByUsername(string $username): int
++    public static function getActiveClientsCountByUsername(string $username): ?int
+     {
+         $service = new self;
+ 
+         if (empty($service->apiBaseUrl) || $username === '') {
+-            return 0;
++            return null;
+         }
+ 
+         try {
+@@ -395,14 +395,14 @@ public static function getActiveClientsCountByUsername(string $username): int
+                 ->get($service->apiBaseUrl.'/clients');
+ 
+             if (! $response->successful()) {
+-                return 0;
++                return null; // caller falls back to the metadata count
+             }
+ 
+             return collect($response->json('clients') ?? [])
+                 ->filter(fn ($c) => ($c['username'] ?? null) === $username && ($c['is_connected'] ?? true))
+                 ->count();
+         } catch (Exception $e) {
+-            return 0;
++            return null;
+         }
+     }
+ 
+@@ -1074,12 +1074,11 @@ private function checkAndEnforceAuthStreamLimit(int $playlistAuthId, ?int $exclu
+             return true;
+         }
+ 
+-        // Count this account's own viewer sessions. Counting streams by metadata misses
+-        // accounts that joined a pooled stream another account opened (verified in the PoC).
+-        $activeCount = max(
+-            self::getActiveStreamsCountByMetadata('playlist_auth_id', (string) $playlistAuthId),
+-            self::getActiveClientsCountByUsername($auth->username),
+-        );
++        // Count this account's own viewer sessions. Counting streams by metadata both
++        // misses accounts that joined a pooled stream another account opened, and keeps
++        // charging the opener after it left (both verified in the PoC, tests 4.9g / 4.12).
++        $activeCount = self::getActiveClientsCountByUsername($auth->username)
++            ?? self::getActiveStreamsCountByMetadata('playlist_auth_id', (string) $playlistAuthId);
+ 
+         if ($activeCount < $auth->max_connections) {
+             return true;
+@@ -1101,10 +1100,8 @@ private function checkAndEnforceAuthStreamLimit(int $playlistAuthId, ?int $exclu
+                 ]);
+ 
+                 usleep(100000); // 100ms — allow proxy to clean up before re-counting
+-                $activeCount = max(
+-                    self::getActiveStreamsCountByMetadata('playlist_auth_id', (string) $playlistAuthId),
+-                    self::getActiveClientsCountByUsername($auth->username),
+-                );
++                $activeCount = self::getActiveClientsCountByUsername($auth->username)
++                    ?? self::getActiveStreamsCountByMetadata('playlist_auth_id', (string) $playlistAuthId);
+             }
+         }
+ 
+-- 
+2.43.0
+

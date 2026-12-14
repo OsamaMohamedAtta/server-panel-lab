@@ -1,0 +1,957 @@
+From 1410202868eccbb1fd34e358d1e5e856f666c125 Mon Sep 17 00:00:00 2001
+From: PoC Lab <lab@localhost.invalid>
+Date: Sun, 13 Dec 2026 14:06:28 +0000
+Subject: [PATCH 1/4] Per-viewer playback authorization and atomic session
+ accounting
+
+Stream endpoints (/stream, /hls, /dash) previously served anyone who knew a
+stream ID and trusted client_id/username query parameters for accounting.
+
+- playback_auth.py: owner-bound 256-bit session tokens (only sha256 stored),
+  bound to one stream, to the client IP (trusted X-Real-IP only) and UA,
+  account expiry and max_connections. Admission, heartbeat and same-device
+  takeover / stop-oldest run in one Redis Lua script per account, so
+  concurrent requests cannot exceed the limit.
+- ASGI middleware validates every playback request, strips client-supplied
+  identity, injects the trusted one, heartbeats long connections and
+  terminates them on revocation, replacement or account expiry.
+- VOD: after a complete response the slot is held until the delivered
+  media could have played (needs duration from the editor).
+- Management API: POST /playback/sessions, /bind, DELETE, owner list,
+  revoke and update (X-API-Token).
+- HLS rewrites carry the session token and an encrypted+MACed upstream
+  reference (ue=) instead of url=/sig=, so playlists never expose
+  provider hosts or credentials.
+- Paused clients with an open connection are kept for
+  PAUSED_CLIENT_TIMEOUT instead of being evicted after CLIENT_TIMEOUT.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01NcJbu6uu4P9CfXUqHX5o7M
+---
+ src/api.py            |  76 +++++
+ src/config.py         |  35 +++
+ src/playback_auth.py  | 696 ++++++++++++++++++++++++++++++++++++++++++
+ src/stream_manager.py |  34 +++
+ 4 files changed, 841 insertions(+)
+ create mode 100644 src/playback_auth.py
+
+diff --git a/src/api.py b/src/api.py
+index e548781..fabe6c3 100644
+--- a/src/api.py
++++ b/src/api.py
+@@ -24,6 +24,7 @@ from transcoding import get_profile_manager
+ from redis_config import get_redis_config, should_use_pooling
+ from hwaccel import hw_accel
+ from broadcast_manager import BroadcastManager, BroadcastConfig
++from playback_auth import PlaybackAuthMiddleware, store as playback_store
+ from url_signing import (
+     ROLE_DASH_FILE,
+     ROLE_HLS_SEGMENT,
+@@ -555,6 +556,9 @@ app.add_middleware(
+     allow_headers=["*"],  # Allow all headers
+     expose_headers=["*"],  # Expose all headers to the client
+ )
++app.add_middleware(
++    PlaybackAuthMiddleware, stream_manager=stream_manager, root_path=settings.ROOT_PATH
++)
+ app.add_middleware(RootPathMiddleware, root_path=settings.ROOT_PATH)
+ 
+ 
+@@ -2977,6 +2981,78 @@ async def health_check():
+         )
+ 
+ 
++class PlaybackSessionRequest(BaseModel):
++    owner: str
++    label: str = ""
++    max_connections: int = 0
++    account_expires_at: float = 0
++    client_ip: str
++    user_agent: str = ""
++    duration: float = 0
++    kind: Literal["live", "vod", "episode", "timeshift", "other"] = "other"
++    takeover_same_device: bool = True
++    stop_oldest: bool = False
++    stream_id: Optional[str] = None
++
++
++class PlaybackBindRequest(BaseModel):
++    stream_id: str
++
++
++class PlaybackOwnerUpdate(BaseModel):
++    account_expires_at: Optional[float] = None
++    max_connections: Optional[int] = None
++
++
++@app.post("/playback/sessions", dependencies=[Depends(verify_token)])
++async def create_playback_session(body: PlaybackSessionRequest):
++    """Issue a playback session for an authenticated viewer (called by m3u-editor).
++
++    The account's slot is reserved atomically here, so a viewer at its limit is
++    refused before any upstream connection is opened."""
++    res = await playback_store.create(
++        owner=body.owner, label=body.label or body.owner, max_conns=body.max_connections,
++        acct_exp=body.account_expires_at, ip=body.client_ip, ua=body.user_agent,
++        dur=body.duration, kind=body.kind, takeover=body.takeover_same_device,
++        stop_oldest=body.stop_oldest, stream_id=body.stream_id or "",
++    )
++    if not res["ok"]:
++        status = 503 if res["reason"] == "limit" else 409
++        return JSONResponse(status_code=status, content={"error": res["reason"]})
++    return res
++
++
++@app.post("/playback/sessions/{sid}/bind", dependencies=[Depends(verify_token)])
++async def bind_playback_session(sid: str, body: PlaybackBindRequest):
++    if not await playback_store.bind(sid, body.stream_id):
++        raise HTTPException(status_code=409, detail="session unknown or already bound")
++    return {"ok": True}
++
++
++@app.delete("/playback/sessions/{sid}", dependencies=[Depends(verify_token)])
++async def revoke_playback_session(sid: str, reason: str = "revoked"):
++    return {"revoked": await playback_store.revoke(sid, reason[:32])}
++
++
++@app.get("/playback/owners/{owner}", dependencies=[Depends(verify_token)])
++async def playback_owner_sessions(owner: str):
++    sessions = await playback_store.owner_sessions(owner)
++    return {"owner": owner, "active": len(sessions), "sessions": sessions}
++
++
++@app.post("/playback/owners/{owner}/revoke", dependencies=[Depends(verify_token)])
++async def revoke_playback_owner(owner: str, reason: str = "account"):
++    return {"revoked": await playback_store.revoke_owner(owner, reason[:32])}
++
++
++@app.post("/playback/owners/{owner}/update", dependencies=[Depends(verify_token)])
++async def update_playback_owner(owner: str, body: PlaybackOwnerUpdate):
++    n = await playback_store.update_owner(
++        owner, acct_exp=body.account_expires_at, max_conns=body.max_connections
++    )
++    return {"updated": n}
++
++
+ @app.get("/health/live")
+ async def liveness_check():
+     """Unauthenticated liveness probe for container healthchecks.
+diff --git a/src/config.py b/src/config.py
+index 35370e1..a7eb315 100644
+--- a/src/config.py
++++ b/src/config.py
+@@ -154,6 +154,41 @@ class Settings(BaseSettings):
+     # API Authentication
+     API_TOKEN: Optional[str] = None
+ 
++    # ---- Playback authorization (per-viewer session tokens) -------------------------
++    # When true every /stream, /hls and /dash request must carry a playback session token
++    # (?st=...) issued through POST /playback/sessions (management API, X-API-Token).
++    # Tokens are owner-bound, stream-bound, fingerprint-bound and counted atomically
++    # per account in Redis. Requests with a valid X-API-Token *header* bypass the check
++    # (internal callers only); the api_token query parameter never does.
++    PLAYBACK_AUTH_REQUIRED: bool = True
++    # How often live connections refresh their slot / re-check revocation and expiry.
++    PLAYBACK_HEARTBEAT_INTERVAL: float = 2.0
++    # Slot lifetime refreshed by each heartbeat while a connection is open.
++    PLAYBACK_HOLD_TTL: int = 15
++    # Slot kept after the last connection of a session closes (reconnect / Range gaps).
++    PLAYBACK_RELEASE_GRACE: int = 5
++    # A freshly issued token holds its slot this long before the player connects.
++    PLAYBACK_PENDING_TTL: int = 30
++    # HLS/DASH have no long-lived connection: each request holds the slot this long.
++    PLAYBACK_HLS_IDLE: int = 30
++    # A token may open new connections only while used within this window...
++    PLAYBACK_TOKEN_IDLE_TTL: int = 14400
++    # ...and never after this absolute age.
++    PLAYBACK_TOKEN_MAX_TTL: int = 86400
++    # Bind tokens to the issuing client's IP and/or User-Agent.
++    PLAYBACK_BIND_IP: bool = True
++    PLAYBACK_BIND_UA: bool = True
++    # Peers whose X-Real-IP / X-Forwarded-For are trusted (CIDRs and hostnames,
++    # comma-separated). Hostnames are re-resolved every 60 s.
++    PLAYBACK_TRUSTED_PROXIES: str = "127.0.0.1/32,::1/128"
++    # Concurrent HTTP connections one session may hold (players probe MP4 with 2).
++    PLAYBACK_MAX_CONNS_PER_SESSION: int = 2
++    # Replace url=/sig= in rewritten HLS playlists with an encrypted opaque ue= value.
++    PLAYBACK_ENCRYPT_UPSTREAM_URLS: bool = True
++    # A client whose HTTP connection is still open but which reads nothing (paused
++    # player, TCP backpressure) is kept this long instead of CLIENT_TIMEOUT.
++    PAUSED_CLIENT_TIMEOUT: int = 1800
++
+     # Strict Live TS Mode Configuration
+     # Enable strict mode for live MPEG-TS streams to improve playback stability
+     STRICT_LIVE_TS: bool = False
+diff --git a/src/playback_auth.py b/src/playback_auth.py
+new file mode 100644
+index 0000000..6a3baee
+--- /dev/null
++++ b/src/playback_auth.py
+@@ -0,0 +1,696 @@
++"""
++Per-viewer playback authorization for the stream endpoints.
++
++Before this module the stream endpoints (/stream, /hls, /dash) were open to anyone who
++knew a stream ID, and the client_id / username query parameters were trusted for
++accounting. Copying a playback URL gave anyone the stream, and joining an existing
++shared stream was never charged to the joining account.
++
++Model
++-----
++* The editor authenticates the viewer and calls ``POST /playback/sessions``
++  (management API, X-API-Token). The proxy creates a session and returns a random
++  256-bit token. Only ``sha256(token)`` (the session ID, "sid") is stored.
++* A session is bound to: its owner (account), one stream ID (set once with
++  ``/bind``), the issuing client's IP and/or User-Agent, the account's expiry and
++  its connection limit.
++* Each account has a Redis sorted set ``pb:a:<owner>`` whose members are the sids
++  currently holding a slot and whose scores are "held until" timestamps. All
++  admission decisions run inside one Lua script, so concurrent requests for the
++  same account are serialised by Redis and max_connections cannot be exceeded.
++* Open connections refresh their slot every PLAYBACK_HEARTBEAT_INTERVAL seconds
++  and re-check revocation, account expiry and slot ownership; a connection whose
++  session was revoked, replaced or expired is terminated.
++* When the last connection of a session closes the slot is kept for
++  PLAYBACK_RELEASE_GRACE seconds, or - for a VOD response that delivered the file
++  to the end - until the media delivered by that response has had time to play.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import base64
++import hashlib
++import hmac
++import ipaddress
++import json
++import logging
++import re
++import secrets
++import socket
++import time
++from contextvars import ContextVar
++from typing import Dict, List, Optional, Set, Tuple
++from urllib.parse import parse_qsl, urlencode
++
++from config import settings
++
++logger = logging.getLogger(__name__)
++
++PREFIX = "pb:"
++
++# Set for the duration of an authorized playback request. The HLS/DASH rewriters
++# read it to carry the session token into every URL they write.
++current_playback: ContextVar[Optional[dict]] = ContextVar("current_playback", default=None)
++
++# --------------------------------------------------------------------------- crypto
++
++
++def _base_key() -> bytes:
++    from url_signing import _signing_key  # PBKDF2(API_TOKEN), cached
++
++    return _signing_key()
++
++
++def _subkey(label: bytes) -> bytes:
++    return hmac.new(_base_key(), b"m3u-proxy-playback:" + label, hashlib.sha256).digest()
++
++
++def new_token() -> str:
++    return base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
++
++
++def token_sid(token: str) -> str:
++    return hashlib.sha256(token.encode()).hexdigest()[:40]
++
++
++def fingerprint(ip: str, ua: str) -> str:
++    parts = []
++    if settings.PLAYBACK_BIND_IP:
++        parts.append("ip:" + (ip or ""))
++    if settings.PLAYBACK_BIND_UA:
++        parts.append("ua:" + (ua or ""))
++    return hmac.new(_subkey(b"fp"), "|".join(parts).encode(), hashlib.sha256).hexdigest()[:32]
++
++
++def seal_url(url: str, *, stream_id: str, role: str) -> str:
++    """Encrypt-then-MAC an upstream URL so playlists never expose provider hosts or
++    credentials. HMAC-SHA256 keystream (counter mode) + HMAC-SHA256 tag; stdlib only."""
++    payload = json.dumps([role, url], separators=(",", ":")).encode()
++    nonce = secrets.token_bytes(12)
++    ks = _keystream(nonce, len(payload))
++    ct = bytes(a ^ b for a, b in zip(payload, ks))
++    tag = hmac.new(_subkey(b"mac"), stream_id.encode() + b"\0" + nonce + ct, hashlib.sha256).digest()[:16]
++    return base64.urlsafe_b64encode(nonce + ct + tag).decode().rstrip("=")
++
++
++def open_url(sealed: str, *, stream_id: str) -> Optional[Tuple[str, str]]:
++    try:
++        raw = base64.urlsafe_b64decode(sealed + "=" * (-len(sealed) % 4))
++    except Exception:
++        return None
++    if len(raw) < 12 + 16 + 2:
++        return None
++    nonce, ct, tag = raw[:12], raw[12:-16], raw[-16:]
++    expect = hmac.new(_subkey(b"mac"), stream_id.encode() + b"\0" + nonce + ct, hashlib.sha256).digest()[:16]
++    if not hmac.compare_digest(expect, tag):
++        return None
++    ks = _keystream(nonce, len(ct))
++    try:
++        role, url = json.loads(bytes(a ^ b for a, b in zip(ct, ks)))
++    except Exception:
++        return None
++    return role, url
++
++
++def _keystream(nonce: bytes, n: int) -> bytes:
++    key = _subkey(b"enc")
++    out = bytearray()
++    counter = 0
++    while len(out) < n:
++        out += hmac.new(key, nonce + counter.to_bytes(8, "big"), hashlib.sha256).digest()
++        counter += 1
++    return bytes(out[:n])
++
++
++# ------------------------------------------------------------------- trusted proxies
++
++_trusted_nets: List[ipaddress._BaseNetwork] = []
++_trusted_hosts: List[str] = []
++_trusted_resolved: Set[str] = set()
++_trusted_resolved_at = 0.0
++
++
++def _load_trusted() -> None:
++    global _trusted_nets, _trusted_hosts
++    nets, hosts = [], []
++    for item in (settings.PLAYBACK_TRUSTED_PROXIES or "").split(","):
++        item = item.strip()
++        if not item:
++            continue
++        try:
++            nets.append(ipaddress.ip_network(item, strict=False))
++        except ValueError:
++            hosts.append(item)
++    _trusted_nets, _trusted_hosts = nets, hosts
++
++
++_load_trusted()
++
++
++def _is_trusted_peer(peer: str) -> bool:
++    global _trusted_resolved, _trusted_resolved_at
++    try:
++        addr = ipaddress.ip_address(peer)
++    except ValueError:
++        return False
++    if any(addr in n for n in _trusted_nets):
++        return True
++    if _trusted_hosts:
++        now = time.monotonic()
++        if now - _trusted_resolved_at > 60:
++            resolved = set()
++            for h in _trusted_hosts:
++                try:
++                    for info in socket.getaddrinfo(h, None):
++                        resolved.add(info[4][0])
++                except OSError:
++                    pass
++            _trusted_resolved, _trusted_resolved_at = resolved, now
++        return peer in _trusted_resolved
++    return False
++
++
++def client_ip_from_scope(scope) -> str:
++    peer = (scope.get("client") or ("", 0))[0] or ""
++    if _is_trusted_peer(peer):
++        headers = dict(scope.get("headers") or [])
++        real = headers.get(b"x-real-ip")
++        if real:
++            return real.decode("latin-1").strip()
++        xff = headers.get(b"x-forwarded-for")
++        if xff:
++            # The trusted proxy appends the address it saw; earlier entries are client-supplied.
++            return xff.decode("latin-1").split(",")[-1].strip()
++    return peer
++
++
++# ---------------------------------------------------------------------------- store
++
++_ACQUIRE_LUA = """
++local acct, skey = KEYS[1], KEYS[2]
++local sid, now, hold, max = ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4])
++local takeover, stop_oldest, prefix = ARGV[5] == '1', ARGV[6] == '1', ARGV[7]
++if redis.call('EXISTS', skey) == 0 then return {0, 'unknown'} end
++local revoked = redis.call('HGET', skey, 'revoked')
++if revoked and revoked ~= '' then return {0, 'revoked'} end
++redis.call('ZREMRANGEBYSCORE', acct, '-inf', '(' .. now)
++if redis.call('ZSCORE', acct, sid) then
++  redis.call('ZADD', acct, 'GT', hold, sid)
++  return {1, ''}
++end
++local count = redis.call('ZCARD', acct)
++if max <= 0 or count < max then
++  redis.call('ZADD', acct, hold, sid)
++  return {1, ''}
++end
++local members = redis.call('ZRANGE', acct, 0, -1)
++local victim, best = nil, nil
++if takeover then
++  local fp = redis.call('HGET', skey, 'fp')
++  for _, m in ipairs(members) do
++    local h = prefix .. 's:' .. m
++    if redis.call('HGET', h, 'fp') == fp then
++      local c = tonumber(redis.call('HGET', h, 'created') or '0')
++      if best == nil or c < best then best = c; victim = m end
++    end
++  end
++end
++if victim == nil and stop_oldest then
++  for _, m in ipairs(members) do
++    local c = tonumber(redis.call('HGET', prefix .. 's:' .. m, 'created') or '0')
++    if best == nil or c < best then best = c; victim = m end
++  end
++end
++if victim == nil then return {0, 'limit'} end
++redis.call('ZREM', acct, victim)
++redis.call('HSET', prefix .. 's:' .. victim, 'revoked', 'replaced')
++redis.call('ZADD', acct, hold, sid)
++return {1, victim}
++"""
++
++# Lower a session's slot to `hold` (used when its last connection closes). Never
++# re-adds a slot that was taken away, never raises a slot.
++_RELEASE_LUA = """
++local cur = redis.call('ZSCORE', KEYS[1], ARGV[1])
++if not cur then return 0 end
++redis.call('ZADD', KEYS[1], 'XX', ARGV[2], ARGV[1])
++return 1
++"""
++
++
++class PlaybackStore:
++    def __init__(self) -> None:
++        self._redis = None
++        self._acquire = None
++        self._release = None
++
++    async def redis(self):
++        if self._redis is None:
++            import redis.asyncio as aioredis
++            from redis_config import get_redis_config
++
++            self._redis = aioredis.from_url(get_redis_config()["redis_url"], decode_responses=True)
++            self._acquire = self._redis.register_script(_ACQUIRE_LUA)
++            self._release = self._redis.register_script(_RELEASE_LUA)
++        return self._redis
++
++    @staticmethod
++    def skey(sid: str) -> str:
++        return f"{PREFIX}s:{sid}"
++
++    @staticmethod
++    def akey(owner: str) -> str:
++        return f"{PREFIX}a:{owner}"
++
++    @staticmethod
++    def allkey(owner: str) -> str:
++        return f"{PREFIX}as:{owner}"
++
++    async def create(self, *, owner: str, label: str, max_conns: int, acct_exp: float,
++                     ip: str, ua: str, dur: float, kind: str, takeover: bool,
++                     stop_oldest: bool, stream_id: str = "") -> dict:
++        r = await self.redis()
++        token = new_token()
++        sid = token_sid(token)
++        now = time.time()
++        data = {
++            "owner": owner, "label": label[:64],
++            "fp": fingerprint(ip, ua), "max": int(max_conns), "acct_exp": float(acct_exp or 0),
++            "created": now, "last_active": now, "revoked": "", "dur": float(dur or 0),
++            "kind": kind, "takeover": int(bool(takeover)), "stop_oldest": int(bool(stop_oldest)),
++        }
++        if stream_id:
++            data["stream_id"] = stream_id
++        ttl = int(settings.PLAYBACK_TOKEN_MAX_TTL) + 3600
++        pipe = r.pipeline()
++        pipe.hset(self.skey(sid), mapping=data)
++        pipe.expire(self.skey(sid), ttl)
++        pipe.sadd(self.allkey(owner), sid)
++        pipe.expire(self.allkey(owner), ttl)
++        await pipe.execute()
++        ok, info = await self.acquire(sid, data, now + settings.PLAYBACK_PENDING_TTL)
++        if not ok:
++            await r.delete(self.skey(sid))
++            await r.srem(self.allkey(owner), sid)
++            return {"ok": False, "reason": info}
++        return {"ok": True, "token": token, "sid": sid, "replaced": info or None}
++
++    async def get(self, sid: str) -> Optional[dict]:
++        r = await self.redis()
++        data = await r.hgetall(self.skey(sid))
++        return data or None
++
++    async def acquire(self, sid: str, sess: dict, hold_until: float) -> Tuple[bool, str]:
++        await self.redis()
++        res = await self._acquire(
++            keys=[self.akey(sess["owner"]), self.skey(sid)],
++            args=[sid, time.time(), hold_until, int(float(sess.get("max") or 0)),
++                  "1" if str(sess.get("takeover")) == "1" else "0",
++                  "1" if str(sess.get("stop_oldest")) == "1" else "0", PREFIX],
++        )
++        ok, info = int(res[0]), res[1]
++        if ok and info:
++            registry.kill_sid(info, "replaced")
++        return bool(ok), info
++
++    async def release(self, sid: str, owner: str, hold_until: float) -> None:
++        await self.redis()
++        await self._release(keys=[self.akey(owner)], args=[sid, hold_until])
++
++    async def touch(self, sid: str) -> None:
++        r = await self.redis()
++        await r.hset(self.skey(sid), "last_active", time.time())
++
++    async def bind(self, sid: str, stream_id: str) -> bool:
++        r = await self.redis()
++        if not await r.exists(self.skey(sid)):
++            return False
++        # Bind once: a session can never be re-pointed at another stream.
++        return bool(await r.hsetnx(self.skey(sid), "stream_id", stream_id))
++
++    async def revoke(self, sid: str, reason: str = "revoked") -> bool:
++        r = await self.redis()
++        data = await r.hgetall(self.skey(sid))
++        if not data:
++            return False
++        await r.hset(self.skey(sid), "revoked", reason)
++        await r.zrem(self.akey(data["owner"]), sid)
++        registry.kill_sid(sid, reason)
++        return True
++
++    async def revoke_owner(self, owner: str, reason: str = "account") -> int:
++        r = await self.redis()
++        sids = await r.smembers(self.allkey(owner))
++        n = 0
++        for sid in sids:
++            if await r.exists(self.skey(sid)):
++                await r.hset(self.skey(sid), "revoked", reason)
++                n += 1
++            registry.kill_sid(sid, reason)
++        await r.delete(self.akey(owner))
++        return n
++
++    async def update_owner(self, owner: str, *, acct_exp: Optional[float], max_conns: Optional[int]) -> int:
++        r = await self.redis()
++        sids = await r.smembers(self.allkey(owner))
++        n = 0
++        for sid in sids:
++            if not await r.exists(self.skey(sid)):
++                await r.srem(self.allkey(owner), sid)
++                continue
++            mapping = {}
++            if acct_exp is not None:
++                mapping["acct_exp"] = float(acct_exp)
++            if max_conns is not None:
++                mapping["max"] = int(max_conns)
++            if mapping:
++                await r.hset(self.skey(sid), mapping=mapping)
++                n += 1
++        return n
++
++    async def owner_sessions(self, owner: str) -> List[dict]:
++        r = await self.redis()
++        now = time.time()
++        await r.zremrangebyscore(self.akey(owner), "-inf", f"({now}")
++        rows = await r.zrange(self.akey(owner), 0, -1, withscores=True)
++        out = []
++        for sid, score in rows:
++            d = await r.hgetall(self.skey(sid))
++            out.append({
++                "sid": sid, "held_until": score, "label": d.get("label"),
++                "stream_id": d.get("stream_id"), "created": float(d.get("created", 0)),
++                "connections": registry.count(sid),
++            })
++        return out
++
++
++store = PlaybackStore()
++
++# ---------------------------------------------------------------- connection registry
++
++
++class _Conn:
++    __slots__ = ("sid", "owner", "kill", "reason", "started")
++
++    def __init__(self, sid: str, owner: str) -> None:
++        self.sid = sid
++        self.owner = owner
++        self.kill = asyncio.Event()
++        self.reason = ""
++        self.started = time.monotonic()
++
++
++class ConnectionRegistry:
++    """Open long-lived connections per session (single process)."""
++
++    def __init__(self) -> None:
++        self.by_sid: Dict[str, List[_Conn]] = {}
++        self._task: Optional[asyncio.Task] = None
++
++    def add(self, sid: str, owner: str) -> _Conn:
++        conns = self.by_sid.setdefault(sid, [])
++        conn = _Conn(sid, owner)
++        conns.append(conn)
++        while len([c for c in conns if not c.kill.is_set()]) > max(1, settings.PLAYBACK_MAX_CONNS_PER_SESSION):
++            oldest = next(c for c in conns if not c.kill.is_set())
++            oldest.reason = "superseded"
++            oldest.kill.set()
++        self._ensure_watcher()
++        return conn
++
++    def remove(self, conn: _Conn) -> int:
++        conns = self.by_sid.get(conn.sid, [])
++        if conn in conns:
++            conns.remove(conn)
++        if not conns:
++            self.by_sid.pop(conn.sid, None)
++            return 0
++        return len(conns)
++
++    def count(self, sid: str) -> int:
++        return len(self.by_sid.get(sid, []))
++
++    def kill_sid(self, sid: str, reason: str) -> None:
++        for c in self.by_sid.get(sid, []):
++            c.reason = reason
++            c.kill.set()
++
++    def _ensure_watcher(self) -> None:
++        if self._task is None or self._task.done():
++            self._task = asyncio.get_running_loop().create_task(self._watch())
++
++    async def _watch(self) -> None:
++        while True:
++            await asyncio.sleep(settings.PLAYBACK_HEARTBEAT_INTERVAL)
++            for sid, conns in list(self.by_sid.items()):
++                if not conns:
++                    continue
++                try:
++                    sess = await store.get(sid)
++                    reason = verdict(sess, time.time(), live=True)
++                    if reason is None:
++                        ok, why = await store.acquire(sid, sess, time.time() + settings.PLAYBACK_HOLD_TTL)
++                        if not ok:
++                            reason = why
++                        else:
++                            await store.touch(sid)
++                    if reason:
++                        if sess and reason in ("account_expired", "token_expired"):
++                            await store.revoke(sid, reason)
++                        logger.info(f"Playback session {sid[:8]} terminated: {reason}")
++                        self.kill_sid(sid, reason)
++                except Exception as e:  # never let the watcher die
++                    logger.error(f"Playback watcher error: {e}")
++
++
++registry = ConnectionRegistry()
++
++
++def verdict(sess: Optional[dict], now: float, *, live: bool = False) -> Optional[str]:
++    """Return why a session may not be used right now, or None."""
++    if not sess:
++        return "unknown"
++    if sess.get("revoked"):
++        return "revoked" if sess["revoked"] != "replaced" else "replaced"
++    acct_exp = float(sess.get("acct_exp") or 0)
++    if acct_exp and now >= acct_exp:
++        return "account_expired"
++    if not live:
++        if now - float(sess.get("created", 0)) > settings.PLAYBACK_TOKEN_MAX_TTL:
++            return "token_expired"
++        if now - float(sess.get("last_active", 0)) > settings.PLAYBACK_TOKEN_IDLE_TTL:
++            return "token_expired"
++    return None
++
++
++# -------------------------------------------------------------------- ASGI middleware
++
++_PLAY_RE = re.compile(r"^/(stream|hls|dash)/([^/]+)(/.*)?$")
++_STRIP_PARAMS = {"st", "client_id", "username", "user", "u", "ue", "api_token"}
++
++
++def _json(status: int, detail: str):
++    body = json.dumps({"detail": detail}).encode()
++    return status, body
++
++
++class PlaybackAuthMiddleware:
++    def __init__(self, app, stream_manager, root_path: str = "") -> None:
++        self.app = app
++        self.sm = stream_manager
++        self.root_path = (root_path or "").rstrip("/")
++
++    async def __call__(self, scope, receive, send):
++        if scope["type"] != "http" or not settings.PLAYBACK_AUTH_REQUIRED:
++            return await self.app(scope, receive, send)
++        path = scope.get("path", "")
++        if self.root_path and path.startswith(self.root_path + "/"):
++            path = path[len(self.root_path):]
++        m = _PLAY_RE.match(path)
++        if not m or scope.get("method") == "OPTIONS":
++            return await self.app(scope, receive, send)
++        route, path_stream_id, rest = m.group(1), m.group(2), m.group(3) or ""
++        headers = dict(scope.get("headers") or [])
++        # Management routes under /hls (DELETE client) are token-protected already.
++        if scope.get("method") not in ("GET", "HEAD"):
++            return await self.app(scope, receive, send)
++        api_hdr = headers.get(b"x-api-token")
++        if api_hdr and settings.API_TOKEN and hmac.compare_digest(
++            api_hdr.decode("latin-1"), settings.API_TOKEN
++        ):
++            return await self.app(scope, receive, send)
++
++        query = parse_qsl((scope.get("query_string") or b"").decode("latin-1"), keep_blank_values=True)
++        q = {}
++        for k, v in query:
++            q.setdefault(k, v)
++        token = q.get("st") or (headers.get(b"x-playback-token") or b"").decode("latin-1")
++        if not token:
++            return await self._deny(send, 401, "playback token required")
++        sid = token_sid(token)
++        try:
++            sess = await store.get(sid)
++        except Exception as e:
++            logger.error(f"Playback store unavailable: {e}")
++            return await self._deny(send, 503, "playback authorization unavailable")
++        now = time.time()
++        reason = verdict(sess, now)
++        if reason:
++            return await self._deny(send, 403, f"playback session {reason}")
++        ip = client_ip_from_scope(scope)
++        ua = (headers.get(b"user-agent") or b"").decode("latin-1")
++        if not hmac.compare_digest(sess.get("fp", ""), fingerprint(ip, ua)):
++            logger.warning(f"Playback session {sid[:8]} used from a different client; refused")
++            return await self._deny(send, 403, "playback session not valid for this client")
++        bound = sess.get("stream_id") or ""
++        if not bound or not self._stream_matches(bound, path_stream_id):
++            return await self._deny(send, 403, "playback session not valid for this stream")
++
++        # Decrypt an opaque upstream URL (HLS segment / variant links).
++        extra = {}
++        if "ue" in q:
++            opened = open_url(q["ue"], stream_id=path_stream_id)
++            if not opened:
++                return await self._deny(send, 403, "invalid segment reference")
++            role, url = opened
++            from url_signing import sign_url
++
++            extra = {"url": url, "sig": sign_url(url, stream_id=path_stream_id, role=role)}
++        elif "url" in q and route == "hls":
++            # Plain upstream URLs are only accepted when encryption is off.
++            if settings.PLAYBACK_ENCRYPT_UPSTREAM_URLS:
++                return await self._deny(send, 403, "plain upstream URLs are disabled")
++
++        is_long = route == "stream" and scope.get("method") == "GET"
++        hold = now + (settings.PLAYBACK_HOLD_TTL if is_long else
++                      (settings.PLAYBACK_HLS_IDLE if route != "stream" else settings.PLAYBACK_RELEASE_GRACE))
++        try:
++            ok, why = await store.acquire(sid, sess, hold)
++        except Exception as e:
++            logger.error(f"Playback store unavailable: {e}")
++            return await self._deny(send, 503, "playback authorization unavailable")
++        if not ok:
++            if why == "limit":
++                return await self._deny(send, 503, "maximum concurrent streams reached")
++            return await self._deny(send, 403, f"playback session {why}")
++        await store.touch(sid)
++
++        # Rebuild the query with trusted identity only.
++        label = sess.get("label") or sess.get("owner")
++        new_q = [(k, v) for k, v in query if k not in _STRIP_PARAMS and k not in extra]
++        if route == "stream":
++            client_id = f"pb_{sid[:12]}_{secrets.token_hex(3)}"
++        else:
++            client_id = f"pb_{sid[:12]}"
++        new_q += [("client_id", client_id), ("username", label)] + list(extra.items())
++        scope = dict(scope)
++        scope["query_string"] = urlencode(new_q).encode()
++        scope["headers"] = [
++            (k, v) for k, v in scope.get("headers", [])
++            if k not in (b"x-username", b"x-forwarded-for", b"x-playback-token")
++        ] + [(b"x-forwarded-for", ip.encode())]
++        ctx_token = current_playback.set({"token": token, "sid": sid})
++        try:
++            if not is_long:
++                return await self.app(scope, receive, send)
++            return await self._run_long(scope, receive, send, sid, sess)
++        finally:
++            current_playback.reset(ctx_token)
++
++    def _stream_matches(self, bound: str, path_id: str) -> bool:
++        if hmac.compare_digest(bound, path_id):
++            return True
++        # HLS variant playlists/segments live under the variant's own stream ID.
++        seen = 0
++        sid = path_id
++        while seen < 4:
++            info = self.sm.streams.get(sid)
++            parent = getattr(info, "parent_stream_id", None) if info else None
++            if not parent:
++                return False
++            if parent == bound:
++                return True
++            sid, seen = parent, seen + 1
++        return False
++
++    async def _run_long(self, scope, receive, send, sid: str, sess: dict):
++        conn = registry.add(sid, sess["owner"])
++        started = time.time()
++        state = {"status": 0, "start": 0, "total": 0, "sent": 0, "done": False}
++
++        async def wrecv():
++            if conn.kill.is_set():
++                return {"type": "http.disconnect"}
++            rt = asyncio.ensure_future(receive())
++            kt = asyncio.ensure_future(conn.kill.wait())
++            done, _ = await asyncio.wait({rt, kt}, return_when=asyncio.FIRST_COMPLETED)
++            if rt in done:
++                kt.cancel()
++                return rt.result()
++            rt.cancel()
++            return {"type": "http.disconnect"}
++
++        async def wsend(message):
++            if conn.kill.is_set():
++                raise ConnectionAbortedError(f"playback session {conn.reason}")
++            if message["type"] == "http.response.start":
++                state["status"] = message.get("status", 0)
++                h = {k.lower(): v for k, v in message.get("headers", [])}
++                cr = h.get(b"content-range")
++                if cr:
++                    mm = re.match(rb"bytes (\d+)-(\d+)/(\d+)", cr)
++                    if mm:
++                        state["start"], state["total"] = int(mm.group(1)), int(mm.group(3))
++                elif h.get(b"content-length"):
++                    state["total"] = int(h[b"content-length"])
++            elif message["type"] == "http.response.body":
++                state["sent"] += len(message.get("body", b""))
++                if not message.get("more_body", False):
++                    state["done"] = True
++            await send(message)
++
++        app_task = asyncio.ensure_future(self.app(scope, wrecv, wsend))
++        kill_task = asyncio.ensure_future(conn.kill.wait())
++        try:
++            await asyncio.wait({app_task, kill_task}, return_when=asyncio.FIRST_COMPLETED)
++            if not app_task.done():
++                # Revoked/replaced/expired while streaming. wrecv already reports a
++                # disconnect so the stream manager cleans up; a writer blocked on a
++                # paused client never returns from send(), so cancel it after a moment.
++                try:
++                    await asyncio.wait_for(asyncio.shield(app_task), timeout=1.0)
++                except (asyncio.TimeoutError, Exception):
++                    app_task.cancel()
++                    try:
++                        await app_task
++                    except BaseException:
++                        pass
++            else:
++                try:
++                    app_task.result()
++                except ConnectionAbortedError:
++                    pass
++        finally:
++            kill_task.cancel()
++            remaining = registry.remove(conn)
++            if remaining == 0 and not conn.kill.is_set():
++                hold = time.time() + settings.PLAYBACK_RELEASE_GRACE
++                dur = float(sess.get("dur") or 0)
++                if state["done"] and state["total"] and dur > 0 and state["status"] in (200, 206):
++                    # The player still has the delivered media to play: keep the viewer
++                    # charged until it could have played it (pauses after this are not seen).
++                    played_until = started + dur * (state["sent"] / state["total"])
++                    hold = max(hold, played_until + settings.PLAYBACK_RELEASE_GRACE)
++                try:
++                    await store.release(sid, sess["owner"], hold)
++                except Exception as e:
++                    logger.error(f"Playback release failed: {e}")
++
++    async def _deny(self, send, status: int, detail: str):
++        status, body = _json(status, detail)
++        await send({"type": "http.response.start", "status": status,
++                    "headers": [(b"content-type", b"application/json"),
++                                (b"content-length", str(len(body)).encode()),
++                                (b"cache-control", b"no-store")]})
++        await send({"type": "http.response.body", "body": body})
+diff --git a/src/stream_manager.py b/src/stream_manager.py
+index fd0a935..09fbb21 100644
+--- a/src/stream_manager.py
++++ b/src/stream_manager.py
+@@ -27,6 +27,7 @@ from fastapi.responses import StreamingResponse
+ 
+ from config import settings
+ from redis_config import shares_listener_with_workers
++from playback_auth import current_playback, seal_url
+ from ts_overlap import OverlapTrimmer, TRIM_MATCHED, TRIM_NO_MATCH
+ from ts_canonicalizer import TSCanonicalizer, TSCanonicalizationError
+ from url_signing import (
+@@ -307,15 +308,37 @@ class M3U8Processor:
+             parent_param = (
+                 f"&parent={self.parent_stream_id}" if self.parent_stream_id else ""
+             )
++            sealed = _playback_query(
++                original_url, self.stream_id, hls_playlist_role(self.parent_stream_id)
++            )
++            if sealed:
++                return f"{base_proxy_url}/playlist.m3u8?{sealed}{parent_param}"
+             return f"{base_proxy_url}/playlist.m3u8?url={encoded_url}&client_id={self.client_id}{parent_param}&sig={signature}"
+ 
+         kind = self._segment_kind(original_url)
++        sealed = _playback_query(original_url, self.stream_id, ROLE_HLS_SEGMENT)
++        if sealed:
++            return f"{base_proxy_url}/segment.{kind}?{sealed}"
+         signature = sign_url(
+             original_url, stream_id=self.stream_id, role=ROLE_HLS_SEGMENT
+         )
+         return f"{base_proxy_url}/segment.{kind}?url={encoded_url}&client_id={self.client_id}&sig={signature}"
+ 
+ 
++def _playback_query(original_url: str, stream_id: str, role: str) -> Optional[str]:
++    """Query string for a rewritten link inside an authorized playback request:
++    the viewer's session token plus the upstream URL sealed (encrypted + MACed), so
++    the playlist never reveals provider hosts, paths or credentials."""
++    ctx = current_playback.get()
++    if not ctx:
++        return None
++    token = quote(ctx["token"], safe="")
++    if settings.PLAYBACK_ENCRYPT_UPSTREAM_URLS:
++        return f"ue={seal_url(original_url, stream_id=stream_id, role=role)}&st={token}"
++    signature = sign_url(original_url, stream_id=stream_id, role=role)
++    return f"url={quote(original_url, safe='')}&sig={signature}&st={token}"
++
++
+ class DashProcessor:
+     """Rewrites a DASH (MPD) manifest so segment requests route back through the proxy.
+ 
+@@ -6180,6 +6203,17 @@ class StreamManager:
+             # dropped behind a reverse proxy and ASGI disconnect never arrived).
+             # In both cases it's safe to evict here.
+             data_elapsed = (current_time - client_info.last_data_time).total_seconds()
++            # A client whose HTTP connection is still open (its disconnect monitor has
++            # not fired) but reads nothing is a paused player under TCP backpressure,
++            # not a zombie: keep it for PAUSED_CLIENT_TIMEOUT instead of CLIENT_TIMEOUT.
++            conn_id = client_info.active_connection_id
++            cancel_event = self.connection_cancel_events.get(conn_id) if conn_id else None
++            if (
++                cancel_event is not None
++                and not cancel_event.is_set()
++                and data_elapsed < settings.PAUSED_CLIENT_TIMEOUT
++            ):
++                continue
+             if data_elapsed < chunk_timeout:
+                 logger.debug(
+                     f"Skipping inactive cleanup for client {client_id}: "
+-- 
+2.43.0
+

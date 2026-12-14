@@ -1,0 +1,64 @@
+From 0e75b94c0e7141a949f4814f249203a300fa25c2 Mon Sep 17 00:00:00 2001
+From: PoC Lab <lab@localhost.invalid>
+Date: Sun, 13 Dec 2026 19:26:48 +0000
+Subject: [PATCH 3/4] Do not create or rotate admin logins in the jobs database
+
+The image replays all migrations against the separate "jobs" connection
+(artisan migrate --database=jobs). The admin and hardening migrations now
+skip that connection, so the replay no longer creates a second admin or
+overwrites the initial-admin-password file with a password that does not
+match the application database.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01NcJbu6uu4P9CfXUqHX5o7M
+---
+ .../migrations/2024_12_17_203030_create_admin_user.php    | 8 ++++++++
+ .../migrations/2026_12_13_100000_security_hardening.php   | 6 ++++++
+ 2 files changed, 14 insertions(+)
+
+diff --git a/database/migrations/2024_12_17_203030_create_admin_user.php b/database/migrations/2024_12_17_203030_create_admin_user.php
+index 6a945161..406c91b3 100755
+--- a/database/migrations/2024_12_17_203030_create_admin_user.php
++++ b/database/migrations/2024_12_17_203030_create_admin_user.php
+@@ -2,6 +2,7 @@
+ 
+ use App\Models\User;
+ use Illuminate\Database\Migrations\Migration;
++use Illuminate\Support\Facades\DB;
+ 
+ return new class extends Migration
+ {
+@@ -10,6 +11,13 @@
+      */
+     public function up(): void
+     {
++        // The image also replays every migration against the separate "jobs" database
++        // (artisan migrate --database=jobs). Logins never use it, so no admin account is
++        // created there and the initial password file is not overwritten.
++        if (DB::getDefaultConnection() === 'jobs') {
++            return;
++        }
++
+         $user = User::query()->where('name', 'admin')->first();
+         if (! $user) {
+             User::query()->create([
+diff --git a/database/migrations/2026_12_13_100000_security_hardening.php b/database/migrations/2026_12_13_100000_security_hardening.php
+index c6261312..4466530c 100644
+--- a/database/migrations/2026_12_13_100000_security_hardening.php
++++ b/database/migrations/2026_12_13_100000_security_hardening.php
+@@ -20,6 +20,12 @@
+ {
+     public function up(): void
+     {
++        // Only the application database: the image replays migrations against the "jobs"
++        // database too, which holds no logins, viewers or playlists that are used.
++        if (DB::getDefaultConnection() === 'jobs') {
++            return;
++        }
++
+         $initialFile = (string) env('ADMIN_INITIAL_PASSWORD_FILE', is_dir('/var/www/config') ? '/var/www/config/initial-admin-password' : storage_path('app/private/initial-admin-password'));
+         $initial = is_readable($initialFile) ? trim((string) file_get_contents($initialFile)) : '';
+         foreach (User::query()->get() as $user) {
+-- 
+2.43.0
+

@@ -1,0 +1,668 @@
+From 3a999aa0e3a9a7c8022cf93b528e3177d670d1eb Mon Sep 17 00:00:00 2001
+From: PoC Lab <lab@localhost.invalid>
+Date: Sun, 13 Dec 2026 19:36:52 +0000
+Subject: [PATCH 4/4] Stream shared HLS segments as they arrive; tests for
+ playback auth
+
+- HLS segment sharing is now a tee: the first viewer's request streams from the
+  provider and concurrent viewers read the same chunks as they arrive (no full
+  buffering, same no-restart-after-partial semantics, failed downloads never
+  reused). Playlist sharing returns exactly what the upstream code read.
+- tests/test_playback_auth.py: enforcement-on tests for tokens, device binding,
+  stream binding, revocation, expiry, limits, identity stripping, sealed URLs.
+- tests/test_hls_sharing.py: sharing, viewer independence, failure handling,
+  log redaction.
+- conftest: the existing stream-handling tests call /stream, /hls and /dash
+  without a playback token and run in compatibility mode; the new tests run
+  with enforcement on.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01NcJbu6uu4P9CfXUqHX5o7M
+---
+ src/stream_manager.py       | 126 +++++++++++----
+ tests/conftest.py           |  21 +++
+ tests/test_hls_sharing.py   | 128 ++++++++++++++++
+ tests/test_playback_auth.py | 298 ++++++++++++++++++++++++++++++++++++
+ 4 files changed, 540 insertions(+), 33 deletions(-)
+ create mode 100644 tests/test_hls_sharing.py
+ create mode 100644 tests/test_playback_auth.py
+
+diff --git a/src/stream_manager.py b/src/stream_manager.py
+index 6d3d424..4cce0a8 100644
+--- a/src/stream_manager.py
++++ b/src/stream_manager.py
+@@ -5381,10 +5381,10 @@ class StreamManager:
+                 )
+                 headers = {"User-Agent": stream_info.user_agent}
+                 headers.update(stream_info.headers)
+-                body, final_url, encoding = await self._shared_fetch(
+-                    "playlist", current_url, headers, settings.HLS_PLAYLIST_SHARE_SECONDS
++                # Viewers of the same channel share one upstream playlist request.
++                content, final_url = await self._shared_playlist(
++                    current_url, headers, settings.HLS_PLAYLIST_SHARE_SECONDS
+                 )
+-                content = body.decode(encoding or "utf-8", errors="replace")
+                 stream_info.final_playlist_url = final_url
+ 
+                 # STICKY SESSION HANDLER:
+@@ -5757,43 +5757,53 @@ class StreamManager:
+                 return real_path
+         return None
+ 
+-    async def _shared_fetch(self, kind: str, url: str, headers: dict, ttl: float):
+-        """GET `url` once for all concurrent callers and reuse the result for `ttl`
+-        seconds. Returns (body, final_url, encoding). The fetch runs in its own task,
+-        so one viewer disconnecting never cancels it for the others; errors are not
+-        cached."""
+-        cache = self.__dict__.setdefault("_shared_fetches", {})
+-        loop = asyncio.get_running_loop()
+-        now = loop.time()
+-        if len(cache) > 64:
+-            for key, (t, task) in list(cache.items()):
+-                if task.done() and now - t > ttl:
+-                    cache.pop(key, None)
+-        key = (kind, url)
+-        entry = cache.get(key)
+-        if ttl > 0 and entry:
+-            t, task = entry
+-            if not task.done() or (now - t <= ttl and not task.cancelled() and task.exception() is None):
+-                return await asyncio.shield(task)
++    async def _shared_playlist(self, url: str, headers: dict, ttl: float):
++        """Fetch an HLS playlist once for all concurrent viewers and reuse it for `ttl`
++        seconds. Returns (text, final_url). The request runs in its own task, so one
++        viewer disconnecting never cancels it for the others; errors are not cached."""
++        cache = self.__dict__.setdefault("_shared_playlists", {})
++        now = asyncio.get_running_loop().time()
++        for key, (t, task) in list(cache.items()):
++            if task.done() and now - t > ttl:
++                cache.pop(key, None)
++        entry = cache.get(url) if ttl > 0 else None
++        if entry and (not entry[1].done() or (not entry[1].cancelled() and entry[1].exception() is None)):
++            return await asyncio.shield(entry[1])
+ 
+         async def fetch():
+-            response = await self.http_client.get(url, headers=headers, follow_redirects=True)
++            response = await self.http_client.get(url, headers=headers)
+             response.raise_for_status()
+-            if len(response.content) > settings.HLS_SEGMENT_SHARE_MAX_BYTES:
+-                cache.pop(key, None)
+-            return response.content, str(response.url), response.encoding
++            return response.text, str(response.url)
+ 
+         task = asyncio.ensure_future(fetch())
+         if ttl > 0:
+-            cache[key] = (now, task)
++            cache[url] = (now, task)
+         try:
+             return await asyncio.shield(task)
+         except asyncio.CancelledError:
+             raise
+         except BaseException:
+-            cache.pop(key, None)
++            if cache.get(url, (None, None))[1] is task:
++                cache.pop(url, None)
+             raise
+ 
++    def _segment_tee(self, url: str, headers: dict) -> "_SegmentTee":
++        """Return the shared upstream download of an HLS segment: started by the first
++        viewer, read by every concurrent (or recent, within HLS_SEGMENT_SHARE_SECONDS)
++        viewer as the bytes arrive. Failed downloads are never reused."""
++        tees = self.__dict__.setdefault("_segment_tees", {})
++        now = asyncio.get_running_loop().time()
++        ttl = settings.HLS_SEGMENT_SHARE_SECONDS
++        for key, tee in list(tees.items()):
++            if tee.done and (tee.error is not None or now - tee.finished_at > ttl):
++                tees.pop(key, None)
++        tee = tees.get(url)
++        if tee is None or tee.error is not None:
++            tee = _SegmentTee(self.http_client, url, headers, settings.HLS_SEGMENT_SHARE_MAX_BYTES,
++                              on_overflow=lambda u=url: tees.pop(u, None))
++            tees[url] = tee
++        return tee
++
+     async def proxy_hls_segment(
+         self,
+         stream_id: str,
+@@ -5843,12 +5853,9 @@ class StreamManager:
+                                 yield chunk
+                                 bytes_served += len(chunk)
+                     elif not range_header and settings.HLS_SEGMENT_SHARE_SECONDS > 0:
+-                        # One upstream request serves every viewer of this segment.
+-                        body, _, _ = await self._shared_fetch(
+-                            "segment", segment_url, headers, settings.HLS_SEGMENT_SHARE_SECONDS
+-                        )
+-                        for i in range(0, len(body), 32768):
+-                            chunk = body[i : i + 32768]
++                        # One upstream request serves every viewer of this segment; bytes
++                        # are relayed as they arrive (same failure semantics as below).
++                        async for chunk in self._segment_tee(segment_url, headers).read():
+                             yield chunk
+                             bytes_served += len(chunk)
+                     else:
+@@ -6661,3 +6668,56 @@ class StreamManager:
+                 if client.is_connected  # Only include connected clients
+             ],
+         }
++
++
++class _SegmentTee:
++    """One upstream download of an HLS segment shared by several readers. The download
++    runs in its own task (a reader disconnecting does not cancel it); readers get the
++    chunks in order as they arrive and see the same error, if any, after the bytes that
++    arrived before it. Above `max_bytes` the tee stops accepting new readers."""
++
++    def __init__(self, http_client, url, headers, max_bytes, on_overflow):
++        self.chunks: list = []
++        self.size = 0
++        self.done = False
++        self.error: Optional[BaseException] = None
++        self.finished_at = 0.0
++        self._changed = asyncio.Event()
++        self._max = max_bytes
++        self._on_overflow = on_overflow
++        self._task = asyncio.ensure_future(self._run(http_client, url, dict(headers)))
++
++    def _notify(self):
++        ev, self._changed = self._changed, asyncio.Event()
++        ev.set()
++
++    async def _run(self, http_client, url, headers):
++        try:
++            async with http_client.stream("GET", url, headers=headers, follow_redirects=True) as response:
++                response.raise_for_status()
++                async for chunk in response.aiter_bytes(chunk_size=32768):
++                    self.chunks.append(chunk)
++                    self.size += len(chunk)
++                    if self.size > self._max and self._on_overflow:
++                        self._on_overflow(); self._on_overflow = None
++                    self._notify()
++        except BaseException as e:  # noqa: BLE001 - handed to every reader
++            self.error = e
++        finally:
++            self.done = True
++            self.finished_at = asyncio.get_running_loop().time()
++            self._notify()
++
++    async def read(self):
++        i = 0
++        while True:
++            changed = self._changed
++            if i < len(self.chunks):
++                yield self.chunks[i]
++                i += 1
++                continue
++            if self.done:
++                if self.error is not None:
++                    raise self.error
++                return
++            await changed.wait()
+diff --git a/tests/conftest.py b/tests/conftest.py
+index 2ac2de5..b297282 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -14,3 +14,24 @@ import config  # noqa: E402
+ 
+ # Update in place: modules import this same object and must keep seeing it.
+ config.settings.__dict__.update(config.Settings(_env_file=None).__dict__)
++
++
++# Per-viewer playback authorization is ON by default in the application. The older
++# tests below exercise stream handling and call /stream, /hls and /dash without a
++# playback token, so they run in compatibility mode; tests marked `playback_auth`
++# (tests/test_playback_auth.py) run with enforcement on and cover the authorization.
++import pytest  # noqa: E402
++
++_settings = config.settings
++
++
++def pytest_configure(config):  # noqa: F811 - pytest hook argument name
++    config.addinivalue_line("markers", "playback_auth: run with playback authorization enforced")
++
++
++@pytest.fixture(autouse=True)
++def _playback_auth_mode(request, monkeypatch):
++    if request.node.get_closest_marker("playback_auth") is None:
++        monkeypatch.setattr(_settings, "PLAYBACK_AUTH_REQUIRED", False)
++        monkeypatch.setattr(_settings, "PLAYBACK_ENCRYPT_UPSTREAM_URLS", False)
++    yield
+diff --git a/tests/test_hls_sharing.py b/tests/test_hls_sharing.py
+new file mode 100644
+index 0000000..9f3f955
+--- /dev/null
++++ b/tests/test_hls_sharing.py
+@@ -0,0 +1,128 @@
++"""HLS upstream sharing: concurrent viewers of a segment trigger one provider request,
++bytes are relayed as they arrive, a viewer leaving does not cut the others off, and a
++failed download is never served to later viewers. Also: playback secrets in logs."""
++
++import asyncio
++import logging
++
++import httpx
++import pytest
++
++import stream_manager as smod
++from config import settings
++from log_anonymizer import AnonymizingFilter, PlaybackSecretFilter
++
++
++class SlowOrigin:
++    """http_client stand-in: stream() yields `parts` with a delay; counts requests."""
++
++    def __init__(self, parts, delay=0.02, fail_after=None):
++        self.parts, self.delay, self.fail_after = parts, delay, fail_after
++        self.requests = 0
++
++    def stream(self, method, url, headers=None, follow_redirects=True):
++        origin = self
++
++        class _Ctx:
++            async def __aenter__(self_inner):
++                origin.requests += 1
++                return self_inner
++
++            async def __aexit__(self_inner, *exc):
++                return False
++
++            def raise_for_status(self_inner):
++                return None
++
++            async def aiter_bytes(self_inner, chunk_size=32768):
++                for i, p in enumerate(origin.parts):
++                    if origin.fail_after is not None and i == origin.fail_after:
++                        raise httpx.ReadError("synthetic mid-body failure")
++                    await asyncio.sleep(origin.delay)
++                    yield p
++
++        return _Ctx()
++
++
++def manager(origin):
++    m = smod.StreamManager.__new__(smod.StreamManager)
++    m.http_client = origin
++    return m
++
++
++async def collect(tee):
++    out = b""
++    async for c in tee.read():
++        out += c
++    return out
++
++
++@pytest.mark.asyncio
++async def test_concurrent_viewers_share_one_upstream_request(monkeypatch):
++    monkeypatch.setattr(settings, "HLS_SEGMENT_SHARE_SECONDS", 12.0)
++    origin = SlowOrigin([b"a" * 1000, b"b" * 1000, b"c" * 1000])
++    m = manager(origin)
++    url = "http://provider/seg1.ts"
++    results = await asyncio.gather(*(collect(m._segment_tee(url, {})) for _ in range(5)))
++    assert origin.requests == 1
++    assert all(r == b"a" * 1000 + b"b" * 1000 + b"c" * 1000 for r in results)
++    # A viewer arriving shortly after is served from the same download.
++    assert await collect(m._segment_tee(url, {})) == results[0]
++    assert origin.requests == 1
++
++
++@pytest.mark.asyncio
++async def test_one_viewer_leaving_does_not_stop_the_others(monkeypatch):
++    monkeypatch.setattr(settings, "HLS_SEGMENT_SHARE_SECONDS", 12.0)
++    origin = SlowOrigin([b"x" * 10] * 10, delay=0.01)
++    m = manager(origin)
++    url = "http://provider/seg2.ts"
++
++    async def leaver():
++        async for _ in m._segment_tee(url, {}).read():
++            return  # disconnects after the first chunk
++
++    stay = asyncio.ensure_future(collect(m._segment_tee(url, {})))
++    await leaver()
++    assert await stay == b"x" * 100
++    assert origin.requests == 1
++
++
++@pytest.mark.asyncio
++async def test_partial_failure_is_not_spliced_and_not_reused(monkeypatch):
++    monkeypatch.setattr(settings, "HLS_SEGMENT_SHARE_SECONDS", 12.0)
++    origin = SlowOrigin([b"1" * 100, b"2" * 100], fail_after=1)
++    m = manager(origin)
++    url = "http://provider/seg3.ts"
++    got = b""
++    with pytest.raises(httpx.ReadError):
++        async for c in m._segment_tee(url, {}).read():
++            got += c
++    assert got == b"1" * 100  # what arrived, then the error (no restart)
++    origin.fail_after = None
++    assert await collect(m._segment_tee(url, {})) == b"1" * 100 + b"2" * 100
++    assert origin.requests == 2  # the failed download was not served again
++
++
++@pytest.mark.asyncio
++async def test_shared_window_expires(monkeypatch):
++    monkeypatch.setattr(settings, "HLS_SEGMENT_SHARE_SECONDS", 0.05)
++    origin = SlowOrigin([b"z"], delay=0)
++    m = manager(origin)
++    await collect(m._segment_tee("http://provider/seg4.ts", {}))
++    await asyncio.sleep(0.1)
++    await collect(m._segment_tee("http://provider/seg4.ts", {}))
++    assert origin.requests == 2
++
++
++@pytest.mark.parametrize("flt", [AnonymizingFilter, PlaybackSecretFilter])
++def test_playback_secrets_never_reach_logs(flt):
++    access = logging.LogRecord(
++        "uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
++        ("1.2.3.4:5", "GET", "/hls/abc/seg.ts?st=SECRET_TOKEN_VALUE&ue=SEALED_VALUE&sig=SIG", "1.1", 200), None,
++    )
++    flt().filter(access)
++    assert "SECRET_TOKEN_VALUE" not in access.args[2] and "SEALED_VALUE" not in access.args[2]
++    rec = logging.LogRecord("x", logging.INFO, "", 0, "redirect /stream/a?st=%s", ("SECRET_TOKEN_VALUE",), None)
++    flt().filter(rec)
++    assert "SECRET_TOKEN_VALUE" not in rec.getMessage()
+diff --git a/tests/test_playback_auth.py b/tests/test_playback_auth.py
+new file mode 100644
+index 0000000..8547966
+--- /dev/null
++++ b/tests/test_playback_auth.py
+@@ -0,0 +1,298 @@
++"""Per-viewer playback authorization (PlaybackAuthMiddleware), with enforcement ON.
++
++The Redis Lua admission script itself (atomic max_connections) is exercised by the
++Docker integration suite; here an in-memory store with the same contract checks every
++decision the middleware takes before a request reaches the stream handlers.
++"""
++
++import time
++
++import httpx
++import pytest
++
++import playback_auth as pa
++from config import settings
++
++pytestmark = pytest.mark.playback_auth
++
++STREAM = "a" * 32
++OTHER_STREAM = "b" * 32
++UA = "Player/1.0"
++IP = "203.0.113.7"
++
++
++class FakeStore:
++    def __init__(self):
++        self.sessions = {}
++        self.active = {}  # owner -> {sid: hold_until}
++
++    def add(self, *, owner="auth:1", max_conns=1, stream_id=STREAM, ip=IP, ua=UA, **extra):
++        token = pa.new_token()
++        sid = pa.token_sid(token)
++        now = time.time()
++        self.sessions[sid] = {
++            "owner": owner, "label": f"viewer-{owner}", "max": str(max_conns), "stream_id": stream_id,
++            "fp": pa.fingerprint(ip, ua), "created": now, "last_active": now, "acct_exp": 0, "revoked": "",
++            **extra,
++        }
++        return token, sid
++
++    async def get(self, sid):
++        s = self.sessions.get(sid)
++        return dict(s) if s else None
++
++    async def acquire(self, sid, sess, hold):
++        s = self.sessions.get(sid)
++        if not s:
++            return False, "unknown"
++        if s["revoked"]:
++            return False, "revoked"
++        owner = s["owner"]
++        now = time.time()
++        held = {k: v for k, v in self.active.get(owner, {}).items() if v >= now}
++        if sid in held or int(s["max"]) == 0 or len(held) < int(s["max"]):
++            held[sid] = hold
++            self.active[owner] = held
++            return True, "ok"
++        return False, "limit"
++
++    async def touch(self, sid):
++        self.sessions[sid]["last_active"] = time.time()
++
++    async def release(self, sid, owner, hold):
++        self.active.setdefault(owner, {})[sid] = hold
++
++    async def revoke(self, sid, reason="revoked"):
++        self.sessions[sid]["revoked"] = reason
++        for held in self.active.values():
++            held.pop(sid, None)
++
++
++class Recorder:
++    """Inner ASGI app: records what reached it and answers 200."""
++
++    def __init__(self):
++        self.calls = []
++
++    async def __call__(self, scope, receive, send):
++        self.calls.append(scope)
++        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-length", b"2")]})
++        await send({"type": "http.response.body", "body": b"ok"})
++
++
++class FakeStreams:
++    def __init__(self):
++        self.streams = {}
++
++
++@pytest.fixture
++def env(monkeypatch):
++    store = FakeStore()
++    monkeypatch.setattr(pa, "store", store)
++    monkeypatch.setattr(settings, "PLAYBACK_AUTH_REQUIRED", True)
++    monkeypatch.setattr(settings, "PLAYBACK_ENCRYPT_UPSTREAM_URLS", True)
++    monkeypatch.setattr(settings, "API_TOKEN", "test-api-token-0123456789")
++    inner = Recorder()
++    mw = pa.PlaybackAuthMiddleware(inner, stream_manager=FakeStreams())
++    # The test client connects from 127.0.0.1, a trusted proxy by default, so X-Real-IP
++    # carries the viewer address exactly as nginx sends it in production.
++    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=mw), base_url="http://proxy")
++    return store, inner, client
++
++
++def hdr(ip=IP, ua=UA):
++    return {"User-Agent": ua, "X-Real-IP": ip}
++
++
++async def get(client, path, **kw):
++    async with client:
++        return await client.get(path, **kw)
++
++
++@pytest.mark.asyncio
++async def test_no_token_is_401_and_never_reaches_the_stream(env):
++    _, inner, client = env
++    r = await get(client, f"/stream/{STREAM}", headers=hdr())
++    assert r.status_code == 401
++    assert inner.calls == []
++
++
++@pytest.mark.asyncio
++async def test_unknown_or_forged_token_is_403(env):
++    _, inner, client = env
++    r = await get(client, f"/stream/{STREAM}?st={pa.new_token()}", headers=hdr())
++    assert r.status_code == 403
++    assert inner.calls == []
++
++
++@pytest.mark.asyncio
++async def test_owner_can_play(env):
++    store, inner, client = env
++    token, _ = store.add()
++    r = await get(client, f"/stream/{STREAM}?st={token}", headers=hdr())
++    assert r.status_code == 200 and len(inner.calls) == 1
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("ip,ua", [(IP, "OtherPlayer/2.0"), ("198.51.100.9", UA), ("198.51.100.9", "Other/2.0")])
++async def test_copied_url_fails_on_another_client(env, ip, ua):
++    store, inner, client = env
++    token, _ = store.add()
++    r = await get(client, f"/stream/{STREAM}?st={token}", headers=hdr(ip, ua))
++    assert r.status_code == 403
++    assert inner.calls == []
++
++
++@pytest.mark.asyncio
++async def test_token_is_bound_to_its_stream(env):
++    store, inner, client = env
++    token, _ = store.add(stream_id=STREAM)
++    r = await get(client, f"/stream/{OTHER_STREAM}?st={token}", headers=hdr())
++    assert r.status_code == 403 and inner.calls == []
++
++
++@pytest.mark.asyncio
++async def test_unbound_session_cannot_play(env):
++    store, inner, client = env
++    token, _ = store.add(stream_id="")
++    r = await get(client, f"/stream/{STREAM}?st={token}", headers=hdr())
++    assert r.status_code == 403 and inner.calls == []
++
++
++@pytest.mark.asyncio
++async def test_revoked_session_cannot_be_reused(env):
++    store, inner, client = env
++    token, sid = store.add()
++    await store.revoke(sid)
++    r = await get(client, f"/stream/{STREAM}?st={token}", headers=hdr())
++    assert r.status_code == 403 and inner.calls == []
++
++
++@pytest.mark.asyncio
++async def test_expired_account_is_refused(env):
++    store, inner, client = env
++    token, _ = store.add(acct_exp=time.time() - 1)
++    r = await get(client, f"/stream/{STREAM}?st={token}", headers=hdr())
++    assert r.status_code == 403 and "account_expired" in r.text
++
++
++@pytest.mark.asyncio
++async def test_token_older_than_max_ttl_is_refused(env, monkeypatch):
++    store, _, client = env
++    token, sid = store.add()
++    store.sessions[sid]["created"] = time.time() - settings.PLAYBACK_TOKEN_MAX_TTL - 5
++    r = await get(client, f"/stream/{STREAM}?st={token}", headers=hdr())
++    assert r.status_code == 403 and "token_expired" in r.text
++
++
++@pytest.mark.asyncio
++async def test_second_session_of_a_max_one_account_is_refused(env):
++    store, inner, client = env
++    t1, s1 = store.add(owner="auth:7", max_conns=1)
++    t2, _ = store.add(owner="auth:7", max_conns=1, ua="SecondDevice/1.0")
++    store.active["auth:7"] = {s1: time.time() + 60}  # first device is playing
++    r = await get(client, f"/stream/{STREAM}?st={t2}", headers=hdr(ua="SecondDevice/1.0"))
++    assert r.status_code == 503 and inner.calls == []
++
++
++@pytest.mark.asyncio
++async def test_accounts_are_counted_independently(env):
++    store, inner, client = env
++    ta, sa = store.add(owner="auth:1", max_conns=1)
++    tb, _ = store.add(owner="auth:2", max_conns=1, ua="B/1.0")
++    store.active["auth:1"] = {sa: time.time() + 60}
++    r = await get(client, f"/stream/{STREAM}?st={tb}", headers=hdr(ua="B/1.0"))
++    assert r.status_code == 200
++
++
++@pytest.mark.asyncio
++async def test_client_supplied_identity_is_replaced(env):
++    store, inner, client = env
++    token, sid = store.add(owner="auth:1")
++    r = await get(
++        client,
++        f"/stream/{STREAM}?st={token}&username=someone-else&client_id=victim&u=x&api_token=x",
++        headers={**hdr(), "X-Username": "someone-else", "X-Forwarded-For": "6.6.6.6"},
++    )
++    assert r.status_code == 200
++    scope = inner.calls[0]
++    q = dict(httpx.QueryParams(scope["query_string"].decode()))
++    assert q["username"] == "viewer-auth:1"
++    assert q["client_id"].startswith(f"pb_{sid[:12]}")
++    assert "st" not in q and "u" not in q and "api_token" not in q
++    headers = dict(scope["headers"])
++    assert b"x-username" not in headers
++    assert headers[b"x-forwarded-for"] == IP.encode()
++
++
++@pytest.mark.asyncio
++async def test_spoofed_real_ip_from_untrusted_peer_is_ignored(env, monkeypatch):
++    store, inner, client = env
++    monkeypatch.setattr(pa, "_trusted_nets", [])
++    monkeypatch.setattr(pa, "_trusted_hosts", [])
++    # Session bound to the peer address the proxy really sees (127.0.0.1).
++    token, _ = store.add(ip="127.0.0.1")
++    r = await get(client, f"/stream/{STREAM}?st={token}", headers=hdr(ip="203.0.113.99"))
++    assert r.status_code == 200
++    # ...and a session bound to the spoofed address is not usable by faking the header.
++    token2, _ = store.add(ip="203.0.113.99", ua="Spoof/1.0")
++    r = await get(
++        httpx.AsyncClient(transport=client._transport, base_url="http://proxy"),
++        f"/stream/{STREAM}?st={token2}", headers=hdr(ip="203.0.113.99", ua="Spoof/1.0"),
++    )
++    assert r.status_code == 403
++
++
++@pytest.mark.asyncio
++async def test_plain_upstream_url_is_refused_on_hls(env):
++    store, inner, client = env
++    token, _ = store.add()
++    r = await get(client, f"/hls/{STREAM}/segment.ts?st={token}&url=http://provider/seg.ts", headers=hdr())
++    assert r.status_code == 403 and inner.calls == []
++
++
++@pytest.mark.asyncio
++async def test_sealed_url_is_opened_for_its_stream_only(env):
++    store, inner, client = env
++    token, _ = store.add()
++    sealed = pa.seal_url("http://provider.example/u/p/seg1.ts", stream_id=STREAM, role="segment")
++    assert "provider.example" not in sealed
++    r = await get(client, f"/hls/{STREAM}/segment.ts?st={token}&ue={sealed}", headers=hdr())
++    assert r.status_code == 200
++    q = dict(httpx.QueryParams(inner.calls[0]["query_string"].decode()))
++    assert q["url"] == "http://provider.example/u/p/seg1.ts" and q["sig"]
++    # The same sealed reference does not open under another stream ID.
++    assert pa.open_url(sealed, stream_id=OTHER_STREAM) is None
++
++
++def test_sealed_url_tamper_is_rejected():
++    sealed = pa.seal_url("http://provider.example/x.ts", stream_id=STREAM, role="segment")
++    raw = sealed[:-2] + ("A" if sealed[-2] != "A" else "B") + sealed[-1]
++    assert pa.open_url(raw, stream_id=STREAM) is None
++    assert pa.open_url(sealed, stream_id=STREAM) == ("segment", "http://provider.example/x.ts")
++
++
++def test_sealed_url_is_stable_across_playlist_refreshes():
++    a = pa.seal_url("http://provider.example/x.ts", stream_id=STREAM, role="segment")
++    b = pa.seal_url("http://provider.example/x.ts", stream_id=STREAM, role="segment")
++    c = pa.seal_url("http://provider.example/y.ts", stream_id=STREAM, role="segment")
++    assert a == b and a != c
++
++
++def test_tokens_are_random_and_only_a_hash_is_used_as_key():
++    tokens = {pa.new_token() for _ in range(200)}
++    assert len(tokens) == 200 and all(len(t) >= 43 for t in tokens)
++    t = next(iter(tokens))
++    assert pa.token_sid(t) != t and t not in pa.token_sid(t)
++
++
++@pytest.mark.asyncio
++async def test_api_token_header_bypasses_viewer_auth_for_management(env):
++    _, inner, client = env
++    r = await get(client, f"/stream/{STREAM}", headers={"X-API-Token": "test-api-token-0123456789"})
++    assert r.status_code == 200
++    r = await get(
++        httpx.AsyncClient(transport=client._transport, base_url="http://proxy"),
++        f"/stream/{STREAM}", headers={"X-API-Token": "wrong"},
++    )
++    assert r.status_code == 401
+-- 
+2.43.0
+

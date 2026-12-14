@@ -1,0 +1,27 @@
+From 44af8bb4b4c7bb7b553593da2e23572e0f801af6 Mon Sep 17 00:00:00 2001
+From: poc <poc@localhost>
+Date: Sun, 13 Dec 2026 13:07:07 +0000
+Subject: [PATCH] PoC fix: allow long pauses on the /m3u-proxy route (nginx
+ send_timeout)
+
+---
+ docker/8.4/nginx/laravel.conf | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/docker/8.4/nginx/laravel.conf b/docker/8.4/nginx/laravel.conf
+index 3244777e..f8677d94 100644
+--- a/docker/8.4/nginx/laravel.conf
++++ b/docker/8.4/nginx/laravel.conf
+@@ -84,6 +84,9 @@ server {
+         proxy_read_timeout 3600s;
+         proxy_connect_timeout 75s;
+         proxy_send_timeout 3600s;
++        # Players that pause stop reading; nginx's default send_timeout (60 s) then
++        # closes the viewer connection. Allow long pauses on the stream route.
++        send_timeout 3600s;
+ 
+         # Buffering settings for streaming
+         proxy_buffering off;
+-- 
+2.43.0
+
