@@ -1,0 +1,15 @@
+== m3u-proxy unit tests (patched tree, pinned upstream image)
+-- full suite
+843 passed, 30 skipped, 105 warnings in 35.65s
+-- mutation: device binding off (copied-URL tests must FAIL)
+FAILED tests/test_playback_auth.py::test_copied_url_fails_on_another_client[203.0.113.7-OtherPlayer/2.0]
+FAILED tests/test_playback_auth.py::test_copied_url_fails_on_another_client[198.51.100.9-Player/1.0]
+FAILED tests/test_playback_auth.py::test_copied_url_fails_on_another_client[198.51.100.9-Other/2.0]
+FAILED tests/test_playback_auth.py::test_spoofed_real_ip_from_untrusted_peer_is_ignored
+4 failed, 17 passed in 0.16s
+-- mutation: segment sharing disabled (sharing tests must FAIL)
+FAILED tests/test_hls_sharing.py::test_concurrent_viewers_share_one_upstream_request
+FAILED tests/test_hls_sharing.py::test_one_viewer_leaving_does_not_stop_the_others
+2 failed, 4 passed in 0.49s
+== php -l on PHP files the editor patches add or change (pinned upstream editor image)
+php -l: 29 files, 0 syntax errors

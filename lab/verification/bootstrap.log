@@ -1,0 +1,56 @@
+== patch checksums
+ok
+== m3u-editor: 4 patches applied, tree 5ffa9897306f757ac4394e1d37922cd70cd5c5df matches the tested tree
+== m3u-proxy: 4 patches applied, tree fac98241eea2e2fe3a8e28318f7368cdeb71c6ae matches the tested tree
+proxy context: 21 files; editor overlay: 29 files
+sha256:9fdf7da1486eea41dea2c5b0b9b5109ff7fff444063c6e874b3caddd2db58405
+sha256:f147b784adf8942ceee1b5f6981536b8260abaed65b15d0b26c85b04046bfb29
+m3u-poc/m3u-editor:lab f147b784adf8
+m3u-poc/m3u-proxy:lab 9fdf7da1486e
+ Image m3u-poc/poc-client:local Building 
+ Image m3u-poc/test-origin:local Building 
+ Image m3u-poc/poc-client:local Built 
+ Image m3u-poc/test-origin:local Built 
+ Network m3u-verify_backend Creating 
+ Volume m3u-verify_pgdata Creating 
+ Network m3u-verify_edge Creating 
+ Volume m3u-verify_pgdata Created 
+ Network m3u-verify_edge Created 
+ Network m3u-verify_backend Created 
+ Container m3u-poc-origin Creating 
+ Container m3u-poc-redis Creating 
+ Container m3u-poc-origin Created 
+ Container m3u-poc-redis Created 
+ Container m3u-poc-proxy Creating 
+ Container m3u-poc-proxy Created 
+ Container m3u-poc-editor Creating 
+ Container m3u-poc-editor Created 
+ Container m3u-poc-origin Starting 
+ Container m3u-poc-redis Starting 
+ Container m3u-poc-origin Started 
+ Container m3u-poc-redis Started 
+ Container m3u-poc-redis Waiting 
+ Container m3u-poc-redis Healthy 
+ Container m3u-poc-proxy Starting 
+ Container m3u-poc-proxy Started 
+ Container m3u-poc-proxy Waiting 
+ Container m3u-poc-proxy Healthy 
+ Container m3u-poc-editor Starting 
+ Container m3u-poc-editor Started 
+waiting for containers to become healthy...
+health: healthy healthy healthy healthy 
+== create playlist (synthetic origin only)
+[2026-12-14 08:26:14] production.INFO: Regular playlist created, dispatching M3U import {"playlist_id":1,"name":"POC","is_network_playlist":null} 
+waiting for the catalogue import (3 live, 4 movies, 2 series / 6 episodes)...
+catalogue: {"sync_runs":1,"live_channels":3,"vod_channels":4,"series":2,"episodes":6,"duplicate_channel_source_ids":0,"duplicate_episode_source_ids":0,"channel_ids":[1,2,3,4,5,6,7]}
+== logo proxy + viewer accounts
+enable_logo_proxy=true
+A id=1 max=1 expires=2027-01-13 08:26:27
+B id=2 max=1 expires=2026-12-21 08:26:27
+C id=3 max=2 expires=2026-12-28 08:26:27
+D id=4 max=1 expires=2026-12-13 08:26:27
+E id=5 max=1 expires=2026-12-28 08:26:27
+L id=6 max=200 expires=2026-12-16 08:26:27
+== host-side controller
+lab/lab/ctl.sh running as pid 8382 (stop it with: kill 8382)
+ready. Editor UI: http://127.0.0.1:36400 (admin password: lab/data/initial-admin-password)

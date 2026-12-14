@@ -1,0 +1,19 @@
+ Container m3u-verify-poc-client-run-bc2db610e219 Creating 
+ Container m3u-verify-poc-client-run-bc2db610e219 Created 
+catalogue: {"live": {"POC Channel 1": 1, "POC Channel 2": 2, "POC Channel 3": 3}, "vod": {"POC Movie A": [4, "mp4"], "POC Movie B": [5, "mkv"], "POC Movie C": [6, "ts"], "POC Movie D": [7, "m3u8"]}, "ep": {"POC Series A S1E1": ["1", "mp4"], "POC Series A S1E2": ["2", "mp4"], "POC Series B S1E1": ["3", "mp4"], "POC Series B S1E2": ["4", "mp4"], "POC Series B S1E3": ["5", "mp4"], "POC Series B S2E1": ["6", "mp4"]}}
+
+=== 08:26:43 3. simultaneous playback A live / B movie / C episode / E other movie
+   snapshot simultaneous {"upstream": {"live:ch1": 1, "movie:1001": 1, "episode:3203": 1, "movie:1002": 1}, "sessions": {"A": 1, "B": 1, "C": 1, "E": 1}, "account_count": {"A": 1, "B": 1, "C": 1, "E": 1}}
+[PASS] 3.1 A live + B movie + C episode + E other movie at the same time
+       observed: {"playing_after_45s": {"A": true, "B": true, "C": true, "E": true}, "kB_per_s_last30s": {"A": 118.0, "B": 250.1, "C": 250.1, "E": 250.1}, "decoded": {"A": {"codecs": ["aac", "h264"], "head_frames": 622, "head_decode_errors": {"all": 2, "non_truncation": 0}, "pts_advance_s": 30.0}, "B": {"codecs": ["aac", "h264"], "head_frames": 480, "head_decode_errors": {"all": 6, "non_truncation": 0}, "pts_advance_s": null}, "C": {"codecs": ["aac", "h264"], "head_frames": 507, "head_decode_errors": {"all": 6, "non_truncation": 0}, "pts_advance_s": null}, "E": {"codecs": ["aac", "h264"], "head_frames": 541, "head_decode_errors": {"all": 1, "non_truncation": 0}, "pts_advance_s": null}}, "bytes_match_provider_file": {"B": true, "E": true, "C": true}, "upstream": {"live:ch1": 1, "movie:1001": 1, "episode:3203": 1, "movie:1002": 1}, "sessions": {"A": 1, "B": 1, "C": 1, "E": 1}, "account_count": {"A": 1, "B": 1, "C": 1, "E": 1}, "upstream_opened": {"live:ch1": 1, "movie:1001": 1, "episode:3203": 1, "movie:1002": 1}}
+
+SUMMARY
+  PASS        2.1-A    Xtream login viewer A
+  PASS        2.1-B    Xtream login viewer B
+  PASS        2.1-C    Xtream login viewer C
+  PASS        2.1-E    Xtream login viewer E
+  PASS        2.1-D    Xtream login viewer D (expired)
+  PASS        2.2      Wrong password rejected
+  PASS        2.3      A's username with B's password rejected
+  PASS        2.4      Account data isolation (C sees its own username and limit)
+  PASS        3.1      A live + B movie + C episode + E other movie at the same time

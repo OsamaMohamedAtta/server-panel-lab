@@ -1,0 +1,51 @@
+ Container m3u-verify-poc-client-run-c36c71e09975 Creating 
+ Container m3u-verify-poc-client-run-c36c71e09975 Created 
+catalogue: {"live": {"POC Channel 1": 1, "POC Channel 2": 2, "POC Channel 3": 3}, "vod": {"POC Movie A": [4, "mp4"], "POC Movie B": [5, "mkv"], "POC Movie C": [6, "ts"], "POC Movie D": [7, "m3u8"]}, "ep": {"POC Series A S1E1": ["1", "mp4"], "POC Series A S1E2": ["2", "mp4"], "POC Series B S1E1": ["3", "mp4"], "POC Series B S1E2": ["4", "mp4"], "POC Series B S1E3": ["5", "mp4"], "POC Series B S2E1": ["6", "mp4"]}}
+
+=== 08:53:01 5.2 HLS live (playlist output = m3u8)
+   snapshot 5.2 {"upstream": {}, "sessions": {"A": 2, "C": 1}, "account_count": {"A": 1, "C": 1}}
+[PASS] 5.2 HLS live (two viewers on the same HLS channel)
+       observed: {"http": 200, "content_type": "application/vnd.apple.mpegurl", "is_playlist": true, "players": {"5.2_C": {"segments": 17, "bytes": 3969056, "errors": 0, "codecs": ["aac", "h264"]}, "5.2_A": {"segments": 17, "bytes": 3969056, "errors": 0, "codecs": ["aac", "h264"]}}, "upstream_opened": {"live:ch1:hls_playlist_requests": 30, "live:ch1:hls_seg_requests": 17}, "account_count": {"A": 1, "C": 1}, "sessions": {"A": 2, "C": 1}, "one_origin_encoder_for_both": true, "origin_segment_requests_vs_player_segments": [17, 34]}
+
+SUMMARY
+  PASS        2.1-A    Xtream login viewer A
+  PASS        2.1-B    Xtream login viewer B
+  PASS        2.1-C    Xtream login viewer C
+  PASS        2.1-E    Xtream login viewer E
+  PASS        2.1-D    Xtream login viewer D (expired)
+  PASS        2.2      Wrong password rejected
+  PASS        2.3      A's username with B's password rejected
+  PASS        2.4      Account data isolation (C sees its own username and limit)
+  PASS        3.1      A live + B movie + C episode + E other movie at the same time
+  PASS        4.1      Two viewers (A, B) on the same live channel
+  PASS        4.1b     Account count when joining a shared live stream (B charged?)
+  PASS        4.2      Two viewers on different live channels
+  PASS        4.3      Two viewers (B, E) on the same movie
+  PASS        4.4      Two viewers on different movies
+  PASS        4.5      Viewer A (max 1) switches channel ch1 -> ch2
+  PASS        4.5b     Max-1 account opens a 2nd channel before closing the 1st
+  PASS        4.6      Viewer stops playback: upstream, session and count released
+  PASS        4.7-live Unexpected disconnect (TCP reset) during live playback
+  PASS        4.7-vod  Unexpected disconnect (TCP reset) during vod playback
+  PASS        4.8      Expired account (D) attempts live, movie and episode playback
+  PASS        4.9a     A (max 1): live ch1 then live ch2
+  PASS        4.9b     B (max 1): movie A then movie B
+  PASS        4.9c     B (max 1): movie A twice (same title)
+  PASS        4.9d     B (max 1): episode then movie
+  PASS        4.9e     C (max 2): ch1, ch2, ch3
+  PASS        4.9f     A (max 1): same live channel twice
+  PASS        4.9g     B (max 1) joins a channel another account already watches, then opens more
+  PASS        5.1      MPEG-TS live
+  PASS        5.3      MP4 VOD
+  PASS        5.4      MKV VOD
+  PASS        5.5      MPEG-TS VOD
+  PASS        5.6e     MP4 episode
+  PASS        5.6      HLS VOD (movie with container m3u8)
+  PASS        5.7-50   Seek via HTTP Range to 50% of MKV
+  PASS        5.7-90   Seek via HTTP Range to 90% of MKV
+  PASS        5.7-416  Range beyond end of file
+  PASS        5.8-vod  Pause 90 s then resume (movie)
+  PASS        5.8-live Pause 90 s then resume (live)
+  PASS        5.9      Idle 5 min on a paused movie, then resume (same socket) or reconnect with Range
+  PASS        5.9-live Idle 300 s on paused live, then resume / reopen
+  PASS        5.2      HLS live (two viewers on the same HLS channel)

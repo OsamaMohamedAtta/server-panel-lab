@@ -1,0 +1,15 @@
+ Container m3u-verify-poc-client-run-428660797bd0 Creating 
+ Container m3u-verify-poc-client-run-428660797bd0 Created 
+catalogue: {"live": {"POC Channel 1": 1, "POC Channel 2": 2, "POC Channel 3": 3}, "vod": {"POC Movie A": [4, "mp4"], "POC Movie B": [5, "mkv"], "POC Movie C": [6, "ts"], "POC Movie D": [7, "m3u8"]}, "ep": {"POC Series A S1E1": ["1", "mp4"], "POC Series A S1E2": ["2", "mp4"], "POC Series B S1E1": ["3", "mp4"], "POC Series B S1E2": ["4", "mp4"], "POC Series B S1E3": ["5", "mp4"], "POC Series B S2E1": ["6", "mp4"]}}
+   snapshot 4.11a-before {"upstream": {"live:ch1": 1}, "sessions": {"A": 1, "B": 1}, "account_count": {"A": 1, "B": 1}}
+   snapshot 4.11a-after {"upstream": {"live:ch1": 1}, "sessions": {"B": 1}, "account_count": {"B": 1}}
+[PASS] 4.11a Shared live ch1: first viewer (A, owner of the upstream) STOPS; does B continue?
+       observed: {"before": {"upstream": {"live:ch1": 1}, "sessions": {"A": 1, "B": 1}, "account_count": {"A": 1, "B": 1}}, "after_first_viewer_left": {"upstream": {"live:ch1": 1}, "sessions": {"B": 1}, "account_count": {"B": 1}}, "other_viewer_still_playing": true, "other_viewer_error": null}
+   snapshot 4.11b-before {"upstream": {"live:ch1": 1}, "sessions": {"A": 1, "B": 1}, "account_count": {"A": 1, "B": 1}}
+   snapshot 4.11b-after {"upstream": {"live:ch1": 1}, "sessions": {"B": 1}, "account_count": {"B": 1}}
+[PASS] 4.11b Shared live ch1: first viewer (A) DISCONNECTS abruptly; does B continue?
+       observed: {"before": {"upstream": {"live:ch1": 1}, "sessions": {"A": 1, "B": 1}, "account_count": {"A": 1, "B": 1}}, "after_first_viewer_left": {"upstream": {"live:ch1": 1}, "sessions": {"B": 1}, "account_count": {"B": 1}}, "other_viewer_still_playing": true, "other_viewer_error": null}
+   snapshot 4.11c-before {"upstream": {"movie:1002": 2}, "sessions": {"B": 1, "E": 1}, "account_count": {"B": 1, "E": 1}}
+   snapshot 4.11c-after {"upstream": {"movie:1002": 1}, "sessions": {"E": 1}, "account_count": {"E": 1}}
+[PASS] 4.11c Same movie: B disconnects abruptly; does E continue?
+       observed: {"before": {"upstream": {"movie:1002": 2}, "sessions": {"B": 1, "E": 1}, "account_count": {"B": 1, "E": 1}}, "after_first_viewer_left": {"upstream": {"movie:1002": 1}, "sessions": {"E": 1}, "account_count": {"E": 1}}, "other_viewer_still_playing": true, "other_viewer_error": null}

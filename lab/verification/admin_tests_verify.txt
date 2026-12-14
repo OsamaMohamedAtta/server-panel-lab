@@ -1,0 +1,14 @@
+== A. fresh install, patched image
+state: {"admin_admin_works":false,"must_change":true,"pw_file":true,"pw_file_mode":"0600","file_pw_works":true}
+{"label":"A1_admin_admin","after_login_url":"/login","login_ok":false,"page_text":"Sign in Login* Invalid login or password. Please try again. Password* Remember me Sign in © 2026 - m3u editor v0.14.9 Donate with"}
+{"label":"A2_generated_pw","after_login_url":"/profile","login_ok":true,"pages":{"/":"302 -> /profile","/playlist-auths":"302 -> /profile","/users":"302 -> /profile","/settings":"302 -> /profile","/playlists":"302 -> /profile"},"json_request":403}
+== B. upgrade: original 0.14.9 fresh install, then patched image on the same data
+original state: {"admin_admin_works":true}
+{"label":"B1_original_admin_admin","after_login_url":"/","login_ok":true,"pages":{"/":"200","/playlist-auths":"200","/users":"200","/settings":"302 -> /settings/general","/playlists":"200"},"json_request":200}
+after upgrade: {"admin_admin_works":false,"must_change":true,"pw_file":true,"pw_file_mode":"0600","file_pw_works":true}
+{"label":"B2_upgraded_admin_admin","after_login_url":"/login","login_ok":false,"page_text":"Sign in Login* Invalid login or password. Please try again. Password* Remember me Sign in © 2026 - m3u editor v0.14.9 Donate with"}
+{"label":"B3_upgraded_generated_pw","after_login_url":"/profile","login_ok":true,"pages":{"/":"302 -> /profile","/playlist-auths":"302 -> /profile","/users":"302 -> /profile","/settings":"302 -> /profile","/playlists":"302 -> /profile"},"json_request":403}
+== C. change the generated password through the forced-change dialog
+{"password_inputs":3,"dialog_still_open":false,"pages":{"/":"200","/playlist-auths":"200","/users":"200","/playlists":"200"}}
+after change: {"must_change":false,"new_pw_works":true,"initial_pw_works":false}
+{"label":"C2_login_after_change","after_login_url":"/","login_ok":true,"pages":{"/":"200","/playlist-auths":"200","/users":"200","/settings":"302 -> /settings/general","/playlists":"200"},"json_request":200}

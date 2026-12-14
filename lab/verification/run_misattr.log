@@ -1,0 +1,7 @@
+ Container m3u-verify-poc-client-run-2173dff2e369 Creating 
+ Container m3u-verify-poc-client-run-2173dff2e369 Created 
+catalogue: {"live": {"POC Channel 1": 1, "POC Channel 2": 2, "POC Channel 3": 3}, "vod": {"POC Movie A": [4, "mp4"], "POC Movie B": [5, "mkv"], "POC Movie C": [6, "ts"], "POC Movie D": [7, "m3u8"]}, "ep": {"POC Series A S1E1": ["1", "mp4"], "POC Series A S1E2": ["2", "mp4"], "POC Series B S1E1": ["3", "mp4"], "POC Series B S1E2": ["4", "mp4"], "POC Series B S1E3": ["5", "mp4"], "POC Series B S2E1": ["6", "mp4"]}}
+   snapshot 4.12 {"upstream": {"live:ch1": 1, "live:ch2": 1}, "sessions": {"A": 1, "B": 1}, "account_count": {"A": 1, "B": 1}}
+   snapshot 4.12b {"upstream": {"live:ch1": 1, "live:ch2": 1}, "sessions": {"A": 1, "B": 1}, "account_count": {"A": 1, "B": 1}}
+[PASS] 4.12 Misattribution: A (max 1) left a shared channel that B still watches; can A start another channel?
+       observed: {"A_sessions": 1, "A_charged": 1, "A_new_stream_http": 200, "B_watching_A_charged_stream_then_opens_2nd": 503, "account_count_after": {"A": 1, "B": 1}, "sessions_after": {"A": 1, "B": 1}}

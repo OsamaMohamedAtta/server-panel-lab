@@ -1,0 +1,76 @@
+ Container m3u-verify-poc-client-run-ba4551360f87 Creating 
+ Container m3u-verify-poc-client-run-ba4551360f87 Created 
+catalogue: {"live": {"POC Channel 1": 1, "POC Channel 2": 2, "POC Channel 3": 3}, "vod": {"POC Movie A": [4, "mp4"], "POC Movie B": [5, "mkv"], "POC Movie C": [6, "ts"], "POC Movie D": [7, "m3u8"]}, "ep": {"POC Series A S1E1": ["1", "mp4"], "POC Series A S1E2": ["2", "mp4"], "POC Series B S1E1": ["3", "mp4"], "POC Series B S1E2": ["4", "mp4"], "POC Series B S1E3": ["5", "mp4"], "POC Series B S2E1": ["6", "mp4"]}}
+
+=== 09:04:58 P5-F VOD charged for the whole playback
+[PASS] P5.10 Fast-downloaded 180 s episode keeps B charged until it could have been watched
+       observed: {"download_complete_after_s": 8.3, "samples": [{"t": 30, "B_count": 1, "second_stream_http": 503}, {"t": 90, "B_count": 1, "second_stream_http": 503}, {"t": 150, "B_count": 1, "second_stream_http": 503}], "released_after_s": 185.7}
+
+SUMMARY
+  PASS        2.1-A    Xtream login viewer A
+  PASS        2.1-B    Xtream login viewer B
+  PASS        2.1-C    Xtream login viewer C
+  PASS        2.1-E    Xtream login viewer E
+  PASS        2.1-D    Xtream login viewer D (expired)
+  PASS        2.2      Wrong password rejected
+  PASS        2.3      A's username with B's password rejected
+  PASS        2.4      Account data isolation (C sees its own username and limit)
+  PASS        3.1      A live + B movie + C episode + E other movie at the same time
+  PASS        4.1      Two viewers (A, B) on the same live channel
+  PASS        4.1b     Account count when joining a shared live stream (B charged?)
+  PASS        4.2      Two viewers on different live channels
+  PASS        4.3      Two viewers (B, E) on the same movie
+  PASS        4.4      Two viewers on different movies
+  PASS        4.5      Viewer A (max 1) switches channel ch1 -> ch2
+  PASS        4.5b     Max-1 account opens a 2nd channel before closing the 1st
+  PASS        4.6      Viewer stops playback: upstream, session and count released
+  PASS        4.7-live Unexpected disconnect (TCP reset) during live playback
+  PASS        4.7-vod  Unexpected disconnect (TCP reset) during vod playback
+  PASS        4.8      Expired account (D) attempts live, movie and episode playback
+  PASS        4.9a     A (max 1): live ch1 then live ch2
+  PASS        4.9b     B (max 1): movie A then movie B
+  PASS        4.9c     B (max 1): movie A twice (same title)
+  PASS        4.9d     B (max 1): episode then movie
+  PASS        4.9e     C (max 2): ch1, ch2, ch3
+  PASS        4.9f     A (max 1): same live channel twice
+  PASS        4.9g     B (max 1) joins a channel another account already watches, then opens more
+  PASS        5.1      MPEG-TS live
+  PASS        5.3      MP4 VOD
+  PASS        5.4      MKV VOD
+  PASS        5.5      MPEG-TS VOD
+  PASS        5.6e     MP4 episode
+  PASS        5.6      HLS VOD (movie with container m3u8)
+  PASS        5.7-50   Seek via HTTP Range to 50% of MKV
+  PASS        5.7-90   Seek via HTTP Range to 90% of MKV
+  PASS        5.7-416  Range beyond end of file
+  PASS        5.8-vod  Pause 90 s then resume (movie)
+  PASS        5.8-live Pause 90 s then resume (live)
+  PASS        5.9      Idle 5 min on a paused movie, then resume (same socket) or reconnect with Range
+  PASS        5.9-live Idle 300 s on paused live, then resume / reopen
+  PASS        5.2      HLS live (two viewers on the same HLS channel)
+  PASS        6.1      Playback URLs require valid viewer credentials
+  PASS        6.2      Another client reuses A's proxy session URL without credentials
+  PASS        6.2b     Replay of A's session URL after A stopped
+  PASS        6.2c     Another client reuses B's VOD session URL
+  PASS        6.3      Account expires during playback: running stream cut, new streams refused
+  PASS        6.4      Provider credentials/host absent from all viewer-facing responses and URLs
+  PASS        6.4b     Viewer A's user_info.active_cons reflects only A's own streams (A is idle)
+  PASS        6.5      Proxy management API not usable without the token via the editor's public route
+  PASS        P5.1     Max-1 account cannot play two streams at once (second device: live and movie)
+  PASS        P5.1b    Max-1 account, same device opens another channel: the new one replaces the old one
+  PASS        P5.2-A   10 simultaneous play requests from account A (max 1)
+  PASS        P5.2-C   10 simultaneous play requests from account C (max 2)
+  PASS        P5.3     Two accounts watch the same live channel through one upstream connection
+  PASS        P5.4     Both accounts are counted independently (A=1, B=1)
+  PASS        P5.5     B disconnects: A keeps playing, B released, A still charged
+  PASS        P5.5b    B drops abruptly (TCP reset) while sharing: A unaffected
+  PASS        P5.6     Copied playback URL fails for other clients, other accounts and other streams
+  PASS        P5.6b    Username / client_id in the playback URL are ignored (not trusted)
+  PASS        P5.7     Revoked session: running stream stops and the URL cannot be reused
+  PASS        P5.7b    URL of a session replaced by a newer one cannot be reused
+  PASS        P5.7c    Changing the account password stops its streams and invalidates its URLs
+  PASS        P5.7d    Disabling the account stops its (VOD) stream and invalidates its URLs
+  PASS        P5.8-live Account expires during live playback (policy: proxy stops sending within 5 s of expires_at)
+  PASS        P5.8-movie Account expires during movie playback (policy: proxy stops sending within 5 s of expires_at)
+  PASS        P5.9     Re-syncing the catalogue does not interrupt active sessions
+  PASS        P5.10    Fast-downloaded 180 s episode keeps B charged until it could have been watched

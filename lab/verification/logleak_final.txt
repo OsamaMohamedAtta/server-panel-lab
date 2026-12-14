@@ -1,0 +1,17 @@
+pattern                  proxy        editor  editor-files   proxy-files
+provider_user                0             0             0             0
+provider_pass                0             0             0             0
+origin_host                  0             0             0             0
+viewer_A_pass                0             0             0             0
+viewer_B_pass                0             0             0             0
+viewer_C_pass                0             0             0             0
+viewer_D_pass                0             0             0             0
+viewer_E_pass                0             0             0             0
+viewer_L_pass                0             0             0             0
+admin_pass                   0             0             0             0
+proxy_token                  0             0             0             0
+pg_password                  0             0             0             0
+redis_password               0             0             0             0
+session_token                0             0             0             0
+sealed_url                   0             0             0             0
+lines                     6877          1706           666          4437
